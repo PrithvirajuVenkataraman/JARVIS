@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { clarificationCandidates, normalizeClarification } from '../../app/conversational-clarification.js';
-import { fetchRouterWithLifecycle as defaultFetch, fetchWithLifecycle } from './request-lifecycle.js';
+import { fetchRouterWithLifecycle as defaultFetch, fetchWithLifecycle, allowRouterAttempts } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
 import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_EXECUTE_CONFIDENCE } from './places.js';
 import { groqApiKeys } from './groq-keys.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
+import { isEntityOnlyRealtimeDomain } from './realtime-engine.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -166,25 +167,33 @@ function setCooldown(key, ms) {
 
 export function resolveRouterProviders(options = {}) {
     const geminiKey = String(options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    // One model per provider was a dead end: a 404/429 on that single
+    // model left the semantic router with no sweep. Each provider gets
+    // a primary and an alternate model, interleaved so the other
+    // provider is tried before either provider's alternate.
+    const groqModels = [...new Set([
+        String(process.env.JARVIS_ROUTER_GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
+        'openai/gpt-oss-120b'
+    ].filter(Boolean))];
+    const geminiModels = [...new Set([
+        String(process.env.JARVIS_ROUTER_GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+        'gemini-3.6-flash'
+    ].filter(Boolean))];
+    const groqKeys = groqApiKeys(options.customGroqKey)
+        .filter(key => !isCoolingDown(`provider:groq:${key.slice(0, 8)}`));
+    const groqLanes = groqModels.flatMap((model, modelIndex) => isCoolingDown(`model:groq:${model}`)
+        ? []
+        // Alternate model on the first key only; extra keys retry the primary.
+        : (modelIndex === 0 ? groqKeys : groqKeys.slice(0, 1))
+            .map(key => ({ name: 'groq', key, model })));
+    const geminiLanes = geminiKey && !isCoolingDown(`provider:gemini:${geminiKey.slice(0, 8)}`)
+        ? geminiModels.filter(model => !isCoolingDown(`model:gemini:${model}`))
+            .map(model => ({ name: 'gemini', key: geminiKey, model }))
+        : [];
+    const lanes = options.preferGemini ? [geminiLanes, groqLanes] : [groqLanes, geminiLanes];
     const providers = [];
-
-    // BYOK Groq first, platform Groq as fallback — same order as chat.
-    const groqModel = String(process.env.JARVIS_ROUTER_GROQ_MODEL || 'openai/gpt-oss-20b').trim();
-    if (!isCoolingDown(`model:groq:${groqModel}`)) {
-        for (const groqKey of groqApiKeys(options.customGroqKey)) {
-            if (!isCoolingDown(`provider:groq:${groqKey.slice(0, 8)}`)) {
-                providers.push({ name: 'groq', key: groqKey, model: groqModel });
-            }
-        }
-    }
-    if (geminiKey && !isCoolingDown(`provider:gemini:${geminiKey.slice(0, 8)}`)) {
-        const geminiModel = String(process.env.JARVIS_ROUTER_GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-        if (!isCoolingDown(`model:gemini:${geminiModel}`)) {
-            providers.push({ name: 'gemini', key: geminiKey, model: geminiModel });
-        }
-    }
-    if (options.preferGemini && providers.length > 1 && providers[0].name !== 'gemini') {
-        providers.sort((a, b) => (a.name === 'gemini' ? 0 : 1) - (b.name === 'gemini' ? 0 : 1));
+    for (let index = 0; lanes.some(lane => index < lane.length); index++) {
+        for (const lane of lanes) if (lane[index]) providers.push(lane[index]);
     }
     return providers;
 }
@@ -328,7 +337,9 @@ export function sanitizeLocalCurrentRequest(raw) {
     const place = cleanText(raw.place, 120);
     const userArea = raw.userArea === true;
     if (!subject && domain === 'other') return null;
-    if (!place && !userArea) return null;
+    // Entity-only domains (named team/asset/venue) are complete with a
+    // subject alone; every other domain still needs a place or user area.
+    if (!place && !userArea && !(subject && isEntityOnlyRealtimeDomain(domain))) return null;
     return {
         isLocalCurrentRequest: true,
         confidence,
@@ -565,17 +576,20 @@ export function validateRoutingDecision(raw, message, options = {}) {
     // omitted localCurrentRequest but emitted a current vertical +
     // place + freshness, the semantic decision is already made; map
     // vertical/category to domain data-drivenly. No user wording read.
-    if (!localCurrentRequest && ['current', 'recent', 'scheduled'].includes(freshness)
-        && slots.location) {
+    if (!localCurrentRequest && ['current', 'recent', 'scheduled'].includes(freshness)) {
         const recoveredDomain = integration.categories.includes('earthquakes') ? 'earthquake'
             : verticalHint === 'weather' || structuredVerticals.includes('weather') ? 'weather'
             : verticalHint === 'disasters' || structuredVerticals.includes('disasters') ? 'hazard'
             : verticalHint === 'sports' || structuredVerticals.includes('sports') ? 'sports'
             : verticalHint === 'finance' || structuredVerticals.includes('finance') ? 'finance'
             : '';
-        if (recoveredDomain) {
+        const entitySubject = slots.assetOrTicker || slots.league
+            || entities.find(entity => entity.type !== 'place')?.name || '';
+        if (recoveredDomain && (slots.location
+            || (isEntityOnlyRealtimeDomain(recoveredDomain) && entitySubject))) {
             localCurrentRequest = { isLocalCurrentRequest: true, confidence: 0.8,
-                domain: recoveredDomain, subject: recoveredDomain.replace(/_/g, ' '),
+                domain: recoveredDomain,
+                subject: entitySubject || recoveredDomain.replace(/_/g, ' '),
                 place: slots.location, userArea: false, timeScope: 'current' };
         }
     }
@@ -598,6 +612,15 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const businessFactRequest = sanitizeBusinessFactRequest(raw.businessFactRequest);
     const specialtyRequest = sanitizeSpecialtyRequest(raw.specialtyRequest);
     const auditRequest = sanitizeAuditRequest(raw.auditRequest);
+    // Claim text may travel in the router's structured evidence.claim
+    // instead of auditRequest.claimText; either is the supplied claim.
+    if (auditRequest?.isAuditRequest && !auditRequest.claimText && evidenceInput.claim) {
+        auditRequest.claimText = evidenceInput.claim;
+    }
+    const auditActionable = Boolean(auditRequest?.isAuditRequest
+        && auditRequest.confidence >= AUDIT_REQUEST_CONFIDENCE
+        && auditRequest.claimText
+        && !hasImages && !hasAttachments && answerScope !== 'creative');
     const selfLocationRequest = {
         isSelfLocationRequest: raw.selfLocationRequest?.isSelfLocationRequest === true,
         confidence: Math.max(0, Math.min(1, Number(raw.selfLocationRequest?.confidence) || 0))
@@ -628,6 +651,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
     // runs directly, a user-area request resolves device/saved
     // location downstream or gates with the location chip.
     if (localCurrentActionable && finalStrategy === 'clarify') finalStrategy = 'live_web';
+    // A confident audit is never a clarification or a memory answer:
+    // it runs live evidence checking even if redundant router fields
+    // said direct_chat/clarify.
+    if (auditActionable && ['clarify', 'direct_chat', 'fast_simple'].includes(finalStrategy)) {
+        finalStrategy = 'live_web';
+    }
     if (localCurrentActionable) {
         if (!['current', 'recent', 'scheduled'].includes(freshness)) freshness = 'current';
         if (temporalWindow === 'none') temporalWindow = 'day';
@@ -700,9 +729,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || businessFactActionable || specialtyActionable || localCurrentActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
+    } else if ((isWebForced || historicalAttribution || businessFactActionable || specialtyActionable || localCurrentActionable || auditActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
         retrievalRequired = true;
-        if (businessFactActionable || specialtyActionable || localCurrentActionable) {
+        if (businessFactActionable || specialtyActionable || localCurrentActionable || auditActionable) {
             evidenceRequired = true;
             if (businessFactWinsOverPlaces) requiredTools = requiredTools.filter(t => t !== 'nearby_places');
         }
@@ -712,6 +741,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
                 : 'live_web';
         }
         if (!requiredTools.includes('web_search')) requiredTools.unshift('web_search');
+        if (auditActionable && !requiredTools.includes('verify')) requiredTools.push('verify');
         if (!searchQueries.length && standaloneQuery) searchQueries.push(standaloneQuery);
     } else if (isPureSelfContainedMath && (retrievalRequired || evidenceRequired)) {
         retrievalRequired = false;
@@ -739,7 +769,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : null;
 
     const topicShift = ['same', 'subtopic', 'new'].includes(raw.topicShift) ? raw.topicShift : (Array.isArray(options.context) && options.context.length ? 'same' : 'new');
-    const needsWebReason = (businessFactActionable || specialtyActionable || localCurrentActionable) && !isWebOff
+    const needsWebReason = auditActionable && !isWebOff
+        ? 'verification'
+        : (businessFactActionable || specialtyActionable || localCurrentActionable) && !isWebOff
         ? 'mutable_fact'
         : forcePostCutoffWeb
         ? 'post_cutoff'
@@ -943,7 +975,7 @@ export function buildRouterSystemPrompt() {
         '- Infer the actual information goal from the wording, conversation, entity type, regional usage and qualifiers, in any language. For a single specialty, distinction or recommendation question, emit specialtyRequest {isSpecialtyRequest:true, confidence, subject (exact entity including stated locality), focus (specific information the user wants, in natural language), food (true only when the requested distinction concerns food or drink)}. Use narrow_fact and focused evidence facets and search queries to answer that goal, not a generic overview. In regional usage hotel can refer to an eatery; infer whether food or lodging is intended from context, and use food-focused queries for an eatery, menu, or signature dish. For a destination focus on attractions, activities and distinctive experiences; for a landmark on significance or distinctive features; for a product on differentiating capabilities. These are intent principles, not exhaustive categories. Honor explicit lodging, pricing, hours or other requests instead. Preserve every stated locality; never substitute a namesake or device location. A genuine distinction lookup requires live evidence; use retrieval and web_search unless the user opts out.',
         '- Named-business facts ALWAYS live-search first: whenever the user semantically asks about a specific named restaurant, cafe, shop, hotel, venue or other business and a fact only that business/sources can settle — what it serves or sells, menu, signature/famous/best-known item, special, prices, opening hours, reviews/ratings, offers, booking/contact details — however phrased, in any language or code-switched mix, including paraphrases sharing no keyword with these examples (e.g. "what is <named business> known for?", "what should I order there?", "is it worth going, what do people say?", "when does it shut?", "how much is a meal there?") — emit businessFactRequest {isNamedBusinessFactRequest:true, confidence, businessName (resolved from context/corrections), factType (menu|signature|special|price|hours|reviews|offerings|other)}, set strategy="live_web", retrievalRequired=true, needsWebReason="mutable_fact", answerScope="narrow_fact", include "web_search" in requiredTools, and emit focused searchQueries naming the business (plus area/city when known from context) and the fact asked. Never answer such facts from model memory and never say not familiar before searching; only after live search may the answer say sources do not state it. This is NOT a nearby-places list: set placeRequest.isLocalPlaceRequest=false unless the user ALSO semantically asks to find/list places near them or in an area. Follow-ups about the same named business ("and their prices?", "what about reviews?") keep businessFactRequest with the resolved businessName.',
         '- Claim/answer audit: whenever the user semantically asks to audit, fact-check, verify or check a supplied claim, statement, AI answer or pasted text claim by claim against evidence (however phrased), emit auditRequest {isAuditRequest:true, confidence, claimText: the exact supplied claim/answer text without the audit instruction}, set strategy="live_web", retrievalRequired=true, evidence.required=true, needsWebReason="verification", include "web_search" and "verify" in requiredTools, and emit focused searchQueries for the checkable facts in claimText. A general question with no supplied claim to check is not an audit request.',
-        '- Local-current facts: whenever the user semantically asks for a fact anchored to a place AND a current/recent/scheduled time — weather or forecast, air quality/AQI, an earthquake or other hazard (flooding, storm, fire, landslide), traffic or road conditions, a power/water/network outage, local news, a local event happening now/soon, a local price (fuel, produce, tickets), opening hours or open-now status of a place/area service, a live sports score/result, a live finance price, transport schedule/status, or any other place-and-time fact — however phrased, in any language, including paraphrases sharing no keyword with these examples, emit localCurrentRequest {isLocalCurrentRequest:true, confidence, domain (weather|air_quality|earthquake|hazard|traffic|outage|local_news|events|prices|opening_hours|sports|finance|transport|other; choose the specific domain whenever one fits, other only when none does), subject (the exact fact asked, in natural language, e.g. the hazard/price/service named), place (named city/area/venue locality when one is meant, otherwise empty), userArea (true only when anchored to where the user currently is), timeScope (now|today|recent|scheduled|current)}. Set strategy="live_web", retrievalRequired=true, evidence.required=true, freshness="current" (scheduled for a future event), temporalWindow to the period meant (day for today), answerScope="narrow_fact", locationDependent=userArea, slots.location=place, placeRequest.isLocalPlaceRequest=false and selfLocationRequest.isSelfLocationRequest=false unless the user ALSO asks for a places list or their own location. searchQueries must name subject + place (when named) + time; never emit a query containing a relative placeholder for the user area — downstream resolves the place first and scopes the search. A general/historical explanation of the same topic, a places list, and a named-business fact are not local-current requests. NEVER use strategy=clarify for a local-current request and never ask which city/area: emit localCurrentRequest with userArea=true instead; downstream resolves the device/saved location (userLocationAvailable in the input means coordinates are already granted) or gates with a location chip.',
+        '- Local-current facts: whenever the user semantically asks for a fact anchored to a place AND a current/recent/scheduled time — weather or forecast, air quality/AQI, an earthquake or other hazard (flooding, storm, fire, landslide), traffic or road conditions, a power/water/network outage, local news, a local event happening now/soon, a local price (fuel, produce, tickets), opening hours or open-now status of a place/area service, a live sports score/result, a live finance price, transport schedule/status, or any other place-and-time fact — however phrased, in any language, including paraphrases sharing no keyword with these examples, emit localCurrentRequest {isLocalCurrentRequest:true, confidence, domain (weather|air_quality|earthquake|hazard|traffic|outage|local_news|events|prices|opening_hours|sports|finance|transport|other; choose the specific domain whenever one fits, other only when none does), subject (the exact fact asked, in natural language, e.g. the hazard/price/service named), place (named city/area/venue locality when one is meant, otherwise empty), userArea (true only when anchored to where the user currently is), timeScope (now|today|recent|scheduled|current)}. Set strategy="live_web", retrievalRequired=true, evidence.required=true, freshness="current" (scheduled for a future event), temporalWindow to the period meant (day for today), answerScope="narrow_fact", locationDependent=userArea, slots.location=place, placeRequest.isLocalPlaceRequest=false and selfLocationRequest.isSelfLocationRequest=false unless the user ALSO asks for a places list or their own location. searchQueries must name subject + place (when named) + time; never emit a query containing a relative placeholder for the user area — downstream resolves the place first and scopes the search. Entity-only exception: a live score/result for a named team or competition, a live price for a named asset/company, and opening hours/open-now for a named venue are complete with subject naming that entity, place empty and userArea=false; do not anchor them to the user area or ask for a city. A general/historical explanation of the same topic, a places list, and a named-business fact are not local-current requests. NEVER use strategy=clarify for a local-current request and never ask which city/area: emit localCurrentRequest with userArea=true instead; downstream resolves the device/saved location (userLocationAvailable in the input means coordinates are already granted) or gates with a location chip.',
         '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, a named-business fact (see businessFactRequest above), code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
@@ -1059,7 +1091,7 @@ export function buildCompactRouterSystemPrompt() {
         'Judge meaning in any language, including paraphrases. Resolve follow-ups from history into standaloneQuery.',
         'strategy: direct_chat for conversation/stable knowledge/creative/transform; live_web when correctness needs current/recent/changing facts, a named-business fact, nearby places, or a local-current fact; hybrid_live_llm when live facts feed writing/analysis; document_rag/vision_qa only with attachments/images; clarify only when essential context is genuinely missing.',
         'localCurrentRequest: set isLocalCurrentRequest=true when the fact is anchored to a place and a current/recent/scheduled time (weather, air quality, earthquake, hazard such as flooding, traffic, outage, local news, local events, local prices, opening hours, live sports, live finance, transport status, or another place-and-time fact). domain is one of weather|air_quality|earthquake|hazard|traffic|outage|local_news|events|prices|opening_hours|sports|finance|transport|other; subject is the exact fact asked; place is a named city/area or empty; userArea=true only when anchored to where the user currently is; timeScope is now|today|recent|scheduled|current. Then strategy=live_web, retrievalRequired=true, freshness=current, temporalWindow=day unless another period is meant, locationDependent=userArea, slots.location=place, and searchQueries name subject+place+time with no relative placeholder for the user area.',
-        'Never clarify a local-current request or ask which city: emit localCurrentRequest userArea=true; downstream resolves device location (userLocationAvailable means granted) or gates with a chip. placeRequest is only for finding/listing real places to eat/visit/stay/shop/do something. selfLocationRequest is only for where the user themselves is. businessFactRequest is only for a fact about one named business. auditRequest is only for checking a supplied claim/answer.',
+        'Never clarify a local-current request or ask which city: for place-anchored domains emit userArea=true when no place is named (downstream resolves device location or gates with a chip); for a named team/competition score, named asset/company price, or named venue opening hours emit subject naming the entity with place empty and userArea=false. placeRequest is only for finding/listing real places. selfLocationRequest is only for where the user themselves is. businessFactRequest is only for a fact about one named business. Claim/answer audit: whenever the user semantically asks to audit, fact-check, verify or check a supplied claim, statement, AI answer or pasted text claim by claim (however phrased), emit auditRequest {isAuditRequest:true, confidence, claimText: exact supplied claim/answer without the audit instruction}, strategy=live_web, retrievalRequired=true, evidence.required=true, needsWebReason=verification, requiredTools includes web_search and verify, and focused searchQueries for its checkable facts. A general question with no supplied claim is not an audit.',
         `Authorized tools: ${REGISTERED_TOOLS.join(', ')}.`,
         '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"place|person|company|event|product|concept|other","roleOrContext":""}],"requiredTools":[],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":[],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"userDirective":"none|explicit_search|opt_out","locationDependent":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false},"localCurrentRequest":{"isLocalCurrentRequest":false,"confidence":0,"domain":"other","subject":"","place":"","userArea":false,"timeScope":"current"}}'
     ].join('\n');
@@ -1141,6 +1173,9 @@ export async function routeWithLlm(message, options = {}) {
     const retryReserveMs = timeoutMs >= 700 ? Math.floor(timeoutMs * 0.4) : 0;
     const primaryDeadlineAt = routerDeadlineAt - retryReserveMs;
 
+    // Reserve router budget for every lane plus the compact retry;
+    // the lifecycle default of 2 silently killed both.
+    allowRouterAttempts(effectiveProviders.length + 1);
     let apiCalls = 0;
     const attempts = [];
     for (let providerIndex = 0; providerIndex < effectiveProviders.length; providerIndex++) {
@@ -1189,8 +1224,8 @@ export async function routeWithLlm(message, options = {}) {
     const retryRemainingMs = routerDeadlineAt - Date.now();
     if (retryReserveMs > 0 && retryRemainingMs >= 200 && !options.signal?.aborted && attempts.length) {
         const rateLimited = new Set(attempts.filter(a => a.outcome === 'rate_limited').map(a => a.provider));
-        const attempted = new Set(attempts.map(a => a.provider));
-        const provider = effectiveProviders.find(candidate => !attempted.has(candidate.name) && !rateLimited.has(candidate.name))
+        const attempted = new Set(attempts.map(a => `${a.provider}:${a.model}`));
+        const provider = effectiveProviders.find(candidate => !attempted.has(`${candidate.name}:${candidate.model}`) && !rateLimited.has(candidate.name))
             || effectiveProviders.find(candidate => !rateLimited.has(candidate.name))
             || effectiveProviders[0];
         const compactPrompt = JSON.stringify({

@@ -51,27 +51,49 @@ export { sourceDateLabel };
 
 // An explicit year scopes "latest" to that year: a September release
 // asked about in December is in scope, not stale under a 60-day window.
-export function explicitYearScope(question = '') {
+export function explicitYearScope(question = '', _now = Date.now()) {
     const text = String(question || '');
     if (/\b(?:today|tonight|this week|breaking|headlines)\b/iu.test(text)) return null;
-    const match = text.match(/\b(20\d\d)\b/u);
-    return match ? Number(match[1]) : null;
+    const years = [...text.matchAll(/\b(20\d\d)\b/gu)].map(m => Number(m[1]));
+    if (!years.length) return null;
+    // Several years named (a range/comparison) is not a single-year
+    // scope; a lone future year is a scheduled scope, kept as-is.
+    const unique = [...new Set(years)];
+    return unique.length === 1 ? unique[0] : null;
 }
 
 // Latest in an explicit current year: keep sources near the newest
 // eligible source (120 days), so January items do not sit beside
 // December ones, while a September newest-per-company still qualifies.
 export function latestWindowCutoff(question, times, now = Date.now()) {
-    const yearScope = explicitYearScope(question);
-    if (!yearScope || yearScope !== new Date(now).getUTCFullYear()) return null;
+    const yearScope = explicitYearScope(question, now);
+    // Any past/current explicit year gets the newest-relative window,
+    // not only the current calendar year: asking in January about the
+    // latest of last year must not resurrect its January items beside
+    // its December ones. A future year has no published window yet.
+    if (!yearScope || yearScope > new Date(now).getUTCFullYear()) return null;
     if (/\b(?:all|every|history|timeline|throughout|each release)\b/iu.test(question)) return null;
     const valid = times.filter(t => t && t <= now && new Date(t).getUTCFullYear() === yearScope);
     return valid.length ? Math.max(...valid) - 120 * 86400000 : null;
 }
 
+// Recency floor for a latest/recent request with no explicit year.
+// News/headlines stay on a strict 60-day floor. Other latest/newest
+// requests use the newest eligible source as the anchor (120 days
+// behind it), so the newest-per-entity item is not dropped merely
+// because nothing newer exists, while superseded older items are.
+export function recentWindowCutoff(question, times, now = Date.now()) {
+    if (explicitYearScope(question, now)) return latestWindowCutoff(question, times, now);
+    const strict = now - 60 * 86400000;
+    if (/\b(?:news|headlines|breaking|updates?)\b/iu.test(String(question || ''))) return strict;
+    const valid = times.filter(t => t && t <= now);
+    if (!valid.length) return strict;
+    return Math.min(strict, Math.max(...valid) - 120 * 86400000);
+}
+
 export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question), specialty = specialtyIntent(question) } = {}) {
     const recent = wantsRecentSearchNews(question);
-    const cutoff = recent ? latestWindowCutoff(question, sources.map(s => searchPublicationTime(s, now)), now) : null;
+    const cutoff = recent ? recentWindowCutoff(question, sources.map(s => searchPublicationTime(s, now)), now) : null;
     return sources.filter(source => {
         if (!matchesRequestedResearchSource(sourceTarget, source) || !matchesSpecialtySubject(specialty, source)) return false;
         const title = String(source.title || '');
@@ -92,10 +114,10 @@ export function selectAnswerSources(question, sources = [], { now = Date.now(), 
         if (encyclopediaBio && !/\b(?:who (?:is|was)|biograph(?:y|ies)|life story|tell me about)\b/iu.test(question)) return false;
         if (recent) {
             const published = searchPublicationTime(source, now);
-            const yearScope = explicitYearScope(question);
+            const yearScope = explicitYearScope(question, now);
             if (!published || published > now) return false;
             if (yearScope ? new Date(published).getUTCFullYear() !== yearScope || (cutoff && published < cutoff)
-                : now - published > 60 * 86400000) return false;
+                : cutoff && published < cutoff) return false;
         }
         return true;
     }).sort((a, b) => (searchPublicationTime(b, now) || 0) - (searchPublicationTime(a, now) || 0));
@@ -127,4 +149,37 @@ export function liveSearchPresentationData(question, facts, sources, options = {
         })),
         verifiedFacts: supported.map(fact => ({ sourceId: fact.sourceId, value: fact.value, quote: fact.quote }))
     };
+}
+
+// Citation numbering: sources arrive/rank in one order and are cited
+// by sparse retrieval ids ([7] first, gaps where sources went uncited).
+// Final answers renumber contiguously in first-citation order, then
+// uncited sources in their existing order, rewriting content and fact
+// sourceIds together so every citation resolves to its own source and
+// the Sources row reads 1..n in the order the answer uses them.
+export function renumberAnswerCitations(content, sources = [], facts = []) {
+    const list = (Array.isArray(sources) ? sources : []).filter(source => source && Number.isInteger(Number(source.id ?? source.sourceId)));
+    if (!list.length) return { content: String(content || ''), sources, facts };
+    const oldIdOf = source => Number(source.id ?? source.sourceId);
+    const known = new Set(list.map(oldIdOf));
+    const citedOrder = [];
+    for (const match of String(content || '').matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+        for (const part of match[1].split(',')) {
+            const id = Number(part.trim());
+            if (known.has(id) && !citedOrder.includes(id)) citedOrder.push(id);
+        }
+    }
+    const orderedIds = [...citedOrder, ...list.map(oldIdOf).filter(id => !citedOrder.includes(id))];
+    const newId = new Map(orderedIds.map((id, index) => [id, index + 1]));
+    const byOldId = new Map(list.map(source => [oldIdOf(source), source]));
+    const renumberedSources = orderedIds.map(id => ({ ...byOldId.get(id), id: newId.get(id) }));
+    const renumberedContent = String(content || '').replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (whole, group) => {
+        const ids = group.split(',').map(part => Number(part.trim()));
+        if (!ids.every(id => known.has(id))) return whole;
+        return `[${ids.map(id => newId.get(id)).join(', ')}]`;
+    });
+    const renumberedFacts = (Array.isArray(facts) ? facts : []).map(fact => (
+        fact && newId.has(Number(fact.sourceId)) ? { ...fact, sourceId: newId.get(Number(fact.sourceId)) } : fact
+    ));
+    return { content: renumberedContent, sources: renumberedSources, facts: renumberedFacts };
 }

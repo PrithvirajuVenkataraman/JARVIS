@@ -73,7 +73,7 @@ export function scoreConversation(session, queryTokens = [], queryPhrase = '', v
     const messages = Array.isArray(session.messages) ? session.messages : [];
 
     // 1. Exact phrase matches (strongest signal)
-    if (queryPhrase) {
+    if (queryPhrase && queryPhrase.length >= 2) {
         if (title.includes(queryPhrase)) score += 5.0;
         for (const msg of messages) {
             const text = String(msg?.text || msg?.content || '').toLowerCase();
@@ -108,10 +108,17 @@ export function scoreConversation(session, queryTokens = [], queryPhrase = '', v
         score += 2.0;
     }
 
-    // 3. Semantic vector similarity (boost by up to 2.5)
-    if (vectorSim > 0.15) {
+    // 3. Semantic vector similarity (boost by up to 2.5). The hashed
+    // embedding collides on nonsense, so only a strong similarity is
+    // evidence on its own; weaker similarity merely boosts a lexical hit.
+    const hasLexicalEvidence = matchedTokenCount > 0 || score > 0;
+    if (vectorSim >= 0.3 || (hasLexicalEvidence && vectorSim > 0.15)) {
         score += vectorSim * 2.5;
     }
+    // Nonsense gate: recency/pinned are tie-breakers, never a match.
+    // Without lexical or strong vector evidence this is not a result,
+    // however recent or pinned the chat is.
+    if (!hasLexicalEvidence && vectorSim < 0.3) return 0;
 
     // 4. Recency boost (within 7 days)
     if (session.updatedAt) {
@@ -274,7 +281,7 @@ export function hybridSearchConversations(conversations = [], query = '', _optio
         }).map(session => ({ session, score: 0, snippetHtml: '', bestMessage: null }));
     }
 
-    const tokens = tokenizeQuery(q);
+    const tokens = tokenizeQuery(q).filter(token => token.length > 1 || /^\d$/.test(token));
     const phrase = q.toLowerCase();
 
     // 1. Vector similarity search (exact cached vectors for <=500 chats guarantees 100% recall & zero keystroke jank)

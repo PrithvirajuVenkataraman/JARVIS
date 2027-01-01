@@ -720,3 +720,36 @@ test('claim audit request is a semantic router decision with exact claim text', 
     assert.equal(checked.decision.auditRequest.isAuditRequest, true);
     assert.match(checked.decision.auditRequest.claimText, /450 metres/);
 });
+
+test('audit and entity-only local-current survive redundant router fields', () => {
+    const audit = validateRoutingDecision({
+        intent: 'check', strategy: 'direct_chat', standaloneQuery: 'check',
+        auditRequest: { isAuditRequest: true, confidence: 0.95, claimText: '' },
+        evidence: { required: false, mode: 'model_knowledge', claim: 'The tower is 450 metres tall.', facets: [], sourcePolicy: 'none' }
+    }, 'Is this right?', {}).decision;
+    assert.equal(audit.strategy, 'live_web');
+    assert.equal(audit.retrievalRequired, true);
+    assert.equal(audit.needsWebReason, 'verification');
+    assert.ok(audit.requiredTools.includes('web_search') && audit.requiredTools.includes('verify'));
+    assert.equal(audit.auditRequest.claimText, 'The tower is 450 metres tall.');
+
+    for (const domain of ['sports', 'finance', 'opening_hours']) {
+        const decision = validateRoutingDecision({
+            intent: 'current fact', strategy: 'clarify', standaloneQuery: 'Named Entity status',
+            freshness: 'current', slots: { location: '' },
+            localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.9, domain,
+                subject: 'Named Entity status', place: '', userArea: false, timeScope: 'now' }
+        }, 'status?', {}).decision;
+        assert.equal(decision.localCurrentRequest?.domain, domain, domain);
+        assert.equal(decision.strategy, 'live_web', domain);
+        assert.equal(decision.locationDependent, false, domain);
+    }
+    // Recovery from structured vertical + entity, no place.
+    const recovered = validateRoutingDecision({
+        intent: 'score', strategy: 'live_web', standaloneQuery: 'Named Team score',
+        freshness: 'current', verticalHint: 'sports', slots: { location: '', league: 'Named League' },
+        entities: [{ name: 'Named Team', type: 'other', roleOrContext: '' }]
+    }, 'score?', {}).decision;
+    assert.equal(recovered.localCurrentRequest?.domain, 'sports');
+    assert.equal(recovered.localCurrentRequest?.place, '');
+});

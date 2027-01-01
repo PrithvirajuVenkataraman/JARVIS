@@ -5,7 +5,7 @@ import path from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 
 import { createIngestAttachmentHandler } from '../api/ingest-attachment.js';
-import { ingestAttachmentPayload, __test as ingestTest } from '../api/_lib/attachment-ingest.js';
+import { ingestAttachmentPayload, mergeOcrWithTextLayer, __test as ingestTest } from '../api/_lib/attachment-ingest.js';
 import { isTrustedVercelBlobUrl } from '../api/_lib/security.js';
 import { __test as chatTest } from '../api/chat-groq.js';
 import {
@@ -560,4 +560,24 @@ test('OCR follow-up: fuzzy name, every mention, no silent stop', async () => {
     assert.match(runtime, /timeoutMs: grounding\.kind === 'attachment' \? 90000/);
     assert.match(runtime, /document follow-up was interrupted/);
     assert.doesNotMatch(runtime, /timeoutMs: 15000/);
+});
+
+test('bughunt C1: truncated OCR merges text-layer pages and reports missing pages', () => {
+    const ocr = '--- Page 1 ---\nAlpha OCR\n\n--- Page 2 ---\nBeta cut off';
+    const layer = '--- Page 1 ---\nAlpha layer\n\n--- Page 2 ---\nBeta layer\n\n--- Page 3 ---\nGamma layer\n\n--- Page 4 ---\n[Image/scanned content on page 4]';
+    const merged = mergeOcrWithTextLayer(ocr, layer, 4);
+    assert.match(merged.text, /Alpha OCR/, 'OCR page wins over text layer');
+    assert.match(merged.text, /Gamma layer/, 'missing page filled from text layer');
+    assert.deepEqual(merged.filledPages, [3]);
+    assert.deepEqual(merged.missingPages, [4], 'scanned page with no text layer stays disclosed as missing');
+});
+
+test('bughunt C2: map-reduce beyond 6 segments samples evenly and discloses, follow-ups too', () => {
+    const runtime = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(runtime, /sampledIndexes/);
+    assert.match(runtime, /Coverage limit: this document splits into/);
+    assert.match(runtime, /followCoverageDisclosure/);
+    assert.match(runtime, /sampled preview across \$\{followBudget\.batches\.length\} segments/);
+    assert.doesNotMatch(runtime, /for \(let bIdx = 0; bIdx < maxMapBatches; bIdx\+\+\)/,
+        'first-6-only segment loop is gone');
 });

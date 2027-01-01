@@ -17,7 +17,7 @@ import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrat
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { specialtyIntent, specialtyQueries, isSpecialtyPassage, isSpecialtyRescuePassage, matchesSpecialtySubject } from './specialty-intent.js';
-import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
+import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, recentWindowCutoff, renumberAnswerCitations } from './live-search-answer.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
@@ -26,7 +26,7 @@ import { isStrictSourceOnlyRequest } from './source-policy.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 import { localCurrentRequestOf, buildLocalCurrentSearchQueries, localCurrentTimeLabel, localCurrentPlaceTerms, isLocalCurrentFact } from './local-events.js';
-import { planRealtimeRequest, rankRealtimeEvidence } from './realtime-engine.js';
+import { planRealtimeRequest, rankRealtimeEvidence, isEntityOnlyRealtimeDomain, isSnippetDump } from './realtime-engine.js';
 
 // Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
 // app/search/research-contract.mjs) killed working providers in production
@@ -1368,12 +1368,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source)
         ? options.precomputedRoute : null;
     const localCurrentRequest = routerRoute ? localCurrentRequestOf(routerRoute) : null;
-    const localPlaceLabel = String(routerRoute?.localCurrentResolved?.placeLabel
+    const entityOnlyLocal = Boolean(localCurrentRequest
+        && isEntityOnlyRealtimeDomain(localCurrentRequest.domain)
+        && !localCurrentRequest.place && localCurrentRequest.userArea !== true);
+    const localPlaceLabel = entityOnlyLocal ? '' : String(routerRoute?.localCurrentResolved?.placeLabel
         || localCurrentRequest?.place
         || routerRoute?.slots?.location
         || (localCurrentRequest?.userArea ? (userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', ')) : '')
         || '').trim();
-    const localScope = localCurrentRequest && localPlaceLabel ? {
+    const localScope = localCurrentRequest && (localPlaceLabel || entityOnlyLocal) ? {
         domain: localCurrentRequest.domain,
         subject: localCurrentRequest.subject,
         placeLabel: localPlaceLabel,
@@ -1401,7 +1404,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const datePart = time.split(' ').slice(-3).join(' ');
             const hasTime = cleaned.toLowerCase().includes(time.toLowerCase())
                 || cleaned.toLowerCase().includes(datePart.toLowerCase());
-            const scoped = hasPlace ? cleaned : `${cleaned} ${localScope.placeLabel}`;
+            const scoped = hasPlace || !localScope.placeLabel ? cleaned : `${cleaned} ${localScope.placeLabel}`;
             return (hasTime ? scoped : `${scoped} ${time}`).replace(/\s+/g, ' ').trim();
         }
         const grounded = applyLocationToSearchQuery(value, userLocation, routerRoute ? { locationDependent: routerRoute.locationDependent === true } : {});
@@ -1429,7 +1432,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             { route: routerRoute, timeZone: options.timeZone || 'UTC' });
         if (scopedQueries.length) {
             plan = { ...plan, query: scopedQueries[0], queries: scopedQueries, answerScope: 'narrow_fact',
-                entities: [{ name: localScope.placeLabel.split(',')[0].trim(), type: 'place', roleOrContext: 'local-current place' },
+                entities: [...(localScope.placeLabel
+                    ? [{ name: localScope.placeLabel.split(',')[0].trim(), type: 'place', roleOrContext: 'local-current place' }] : []),
                     ...(Array.isArray(plan.entities) ? plan.entities.filter(e => e?.type !== 'place') : [])],
                 localCurrentScope: localScope };
         }
@@ -1723,7 +1727,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
             + (requirements.some(requirement => requirement.type === 'date') ? '\nFor a calendar-date requirement copy the complete day, month and year exactly from the event passage, including any abbreviation used in the source. Do not substitute a publication date or supply an isolated year or day when a complete date is requested.' : '')
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
-            + (localScope ? `\nLocal-current scope: answer only about ${localScope.subject} in ${localScope.placeLabel} for the requested current/recent time. Reject worldwide or global statistics, facts about other places, and old reports that do not describe the current situation in ${localScope.placeLabel}. If no excerpt is about ${localScope.placeLabel}, return no facts.` : '')
+            + (localScope?.placeLabel ? `\nLocal-current scope: answer only about ${localScope.subject} in ${localScope.placeLabel} for the requested current/recent time. Reject worldwide or global statistics, facts about other places, and old reports that do not describe the current situation in ${localScope.placeLabel}. If no excerpt is about ${localScope.placeLabel}, return no facts.` : '')
+            + (localScope && !localScope.placeLabel ? `\nCurrent-entity scope: answer only about ${localScope.subject} for the requested current/recent time. Reject old reports that do not describe its current situation.` : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
         const reserveTail = workLeft() > 8000 ? Math.min(3000, Math.floor(workLeft() * 0.25)) : 0;
@@ -2011,7 +2016,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     facts: mergedFacts,
                     claims: mergedFacts,
                     answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
-                    verified: validation.verified === true && validation.answerStatus === 'complete',
+                    verified: false, // extractive/snippet/headline passages are never marked verified
                     content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
                 };
                 warnings.add('extractive_fallback');
@@ -2034,7 +2039,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     valid.sourceId === fact.sourceId && valid.value === fact.value));
                 if (accepted.length) {
                     const facts = [...validation.facts, ...accepted];
-                    validation = { ...validation, facts, claims: facts,
+                    validation = { ...validation, facts, claims: facts, verified: false,
+                        answerStatus: validation.answerStatus === 'complete' ? 'partial' : validation.answerStatus,
                         coverage: { ...validation.coverage, usefulCount: new Set(facts.map(fact => fact.sourceId)).size } };
                     warnings.add('extractive_fallback');
                     diagnostic({ stage: 'validation', reason: 'evidence_depth_topup', resultCount: accepted.length });
@@ -2090,7 +2096,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     facts: mergedFacts,
                     claims: mergedFacts,
                     answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
-                    verified: validation.verified === true && validation.answerStatus === 'complete',
+                    verified: false, // extractive/snippet/headline passages are never marked verified
                     content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
                 };
             }
@@ -2343,11 +2349,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // path, before emitting validated stream tokens or the final result.
         if (wantsModelReleaseTable(query) && !lyricLookup) {
             const now = Date.now();
-            const yearScope = explicitYearScope(query);
+            const yearScope = explicitYearScope(query, now);
             const eligible = selectAnswerSources(query, finalSources, { now });
             const freshIds = eligible.map((source, index) => Number(source.id ?? source.sourceId ?? source.sourceNumber ?? index + 1));
-            const cutoff = latestWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now)
-                || (!yearScope && wantsRecentSearchNews(query) ? now - 60 * 86400000 : null);
+            const cutoff = wantsRecentSearchNews(query)
+                ? recentWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now) : null;
             const table = buildModelReleaseTable(content, finalSources, { freshIds, yearScope, cutoff, now });
             const trimmedDraft = String(content || '').trim();
             const isDraftRefusal = /^(?:I could not verify|No qualifying search results|I cannot verify|Based on the (?:provided |retrieved |available )?sources?(?:\s*\[\d+(?:,\s*\d+)*\])?,?\s+(?:there is no|no (?:information|evidence|data)))/i.test(trimmedDraft)
@@ -2375,23 +2381,39 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 provenanceOverride = finalSources.length ? 'synthesis_fallback' : 'no_sources';
             }
         }
+        // Snippet/extractive/headline passages and snippet-dump shaped
+        // content are partial evidence, never a verified complete answer.
+        if ((validation.facts || []).some(fact => fact.extractiveFallback || fact.snippetFallback || fact.headlineFallback)
+            || (localScope && isSnippetDump(content, planRealtimeRequest(routerRoute, { placeLabel: localScope.placeLabel })))) {
+            verified = false;
+            if (answerStatus === 'complete') answerStatus = 'partial';
+            warnings.add('extractive_fallback');
+        }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if ((scope.signal.aborted || workLeft() <= 0) && !options.signal?.aborted) warnings.add('research_deadline');
         content = normalizeReplyText(content);
+        const renumbered = renumberAnswerCitations(content, finalSources, validation.facts || []);
+        content = renumbered.content;
+        const answerSources = renumbered.sources;
+        const answerFacts = renumbered.facts;
         const result = {
             success: true,
             content,
             answerStatus,
-            // Structured dead-end signal: the client retries once
-            // automatically instead of leaving "please retry" as the
-            // final answer. Partial/complete answers are not retryable.
-            retryable: answerStatus === 'unavailable' && !scope.signal.aborted,
+            // Structured dead-end signal, transient failures only:
+            // the client retries once automatically instead of leaving
+            // "please retry" as the final answer. Honest evidence
+            // outcomes (no sources, insufficient coverage, quota,
+            // missing credentials) are terminal, not retryable.
+            retryable: answerStatus === 'unavailable' && !scope.signal.aborted
+                && ledger.attempts.some(attempt => ['timeout', 'network_error', 'service_error', 'provider_error', 'model_failure'].includes(attempt.outcome)
+                    || /^http_5\d\d$/.test(String(attempt.outcome || ''))),
             failureCode: answerStatus === 'unavailable' ? 'research_unavailable' : undefined,
             verified,
             verificationScope: 'retrieved_passages',
-            results: finalSources,
-            sources: finalSources,
-            facts: validation.facts || [],
+            results: answerSources,
+            sources: answerSources,
+            facts: answerFacts,
             entity: visualData?.entity || null,
             notableWorks: visualData?.notableWorks || [],
             provenance: provenanceOverride || (answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources')),
@@ -2401,7 +2423,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (visualData?.entity) {
             emit('entity', { entity: visualData.entity, notableWorks: visualData.notableWorks || [] });
         }
-        emit('sources', { sources: finalSources, coverage, entity: visualData?.entity || null, notableWorks: visualData?.notableWorks || [] });
+        emit('sources', { sources: answerSources, coverage, entity: visualData?.entity || null, notableWorks: visualData?.notableWorks || [] });
         // Stream validated tokens word-by-word if content is substantial, or as a single unit
         if (content && typeof content === 'string' && content.length > 20 && timeLeft() > finalizationReserveMs) {
             const tokens = content.match(/\S+\s*/g) || [content];

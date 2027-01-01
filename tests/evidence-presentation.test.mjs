@@ -193,3 +193,15 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     });
     assert.equal(refusalRes.ok, false);
 });
+
+test('model table keeps newest per company only', () => {
+    const out = buildModelReleaseTable('', [
+        { id: 3, description: 'Acme released NewOne on December 20, 2026 for coding.' },
+        { id: 5, description: 'Acme released OldOne on September 20, 2026 for coding.' },
+        { id: 8, description: 'Acme announced UndatedOne for coding.' },
+        { id: 9, description: 'Globex released Solo on October 20, 2026 for vision.' }
+    ], scope);
+    assert.equal(out.count, 2);
+    assert.match(out.text, /NewOne/);
+    assert.doesNotMatch(out.text, /OldOne|UndatedOne/);
+});

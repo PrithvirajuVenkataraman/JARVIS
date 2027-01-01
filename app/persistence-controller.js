@@ -36,3 +36,12 @@ export function installPersistenceLifecycle() {
         window.showTemporaryMessage?.('This browser could not save your latest changes. Keep this tab open and export a backup.');
     });
 }
+
+export function cancel() {
+    // Drop a queued save (and the hot-cache memo) so a workspace clear
+    // in another tab cannot be undone by this tab's pending write.
+    clearTimeout(timer);
+    timer = null;
+    pending = null;
+    lastSerialized = '';
+}

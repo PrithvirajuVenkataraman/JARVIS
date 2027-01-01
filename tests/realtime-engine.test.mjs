@@ -95,3 +95,48 @@ test('snippet-dump detector catches page-copy dumps, accepts direct local answer
     assert.equal(isSnippetDump('We show all earthquakes recorded within your chosen radius (25–500 km). ### Was there an earthquake near me today? - Check the timestamp of the most recent earthquake near your location.', plan), true);
     assert.equal(isSnippetDump('No — USGS recorded no M2.5+ earthquake within 300 km of Bengaluru today. [1]', plan), false);
 });
+
+test('entity-only domains need no place; place domains still do', async () => {
+    const { resolveLocalCurrentTurn, isLocalCurrentFact } = await import('../api/_lib/local-events.js');
+    for (const domain of ['sports', 'finance', 'opening_hours']) {
+        const sanitized = sanitizeLocalCurrentRequest({
+            isLocalCurrentRequest: true, confidence: 0.9, domain,
+            subject: 'Named Entity status', place: '', userArea: false, timeScope: 'now'
+        });
+        assert.equal(sanitized?.domain, domain, domain);
+        assert.equal(REALTIME_DOMAINS[domain].requiresPlace, false, domain);
+        const resolved = await resolveLocalCurrentTurn({
+            query: 'status',
+            route: { source: 'llm_router', intents: ['x'], slots: { location: '' },
+                localCurrentRequest: sanitized },
+            userLocation: { latitude: 12.9, longitude: 77.6, label: 'Bengaluru' }
+        });
+        assert.equal(resolved.action, 'search', domain);
+        assert.equal(resolved.placeLabel, '', domain);
+        assert.ok(resolved.searchQueries.every(q => !q.includes('Bengaluru')), domain);
+    }
+    assert.equal(sanitizeLocalCurrentRequest({
+        isLocalCurrentRequest: true, confidence: 0.9, domain: 'traffic',
+        subject: 'traffic', place: '', userArea: false, timeScope: 'now'
+    }), null);
+    // Year boundary: 31 Dec fact is current on 1 Jan; undated is not proof.
+    const scope = { domain: 'traffic', placeLabel: 'Bengaluru', temporalWindow: 'day' };
+    assert.equal(isLocalCurrentFact(
+        { value: 'Traffic in Bengaluru was slow on 31 Dec 2026.', quote: '' }, scope,
+        { publishedAt: '2026-12-31T20:00:00Z' }, { nowMs: Date.parse('2027-01-01T02:00:00Z') }), true);
+    assert.equal(isLocalCurrentFact(
+        { value: 'Traffic in Bengaluru is slow.', quote: '' }, scope,
+        { title: 'Bengaluru traffic page' }, { nowMs: Date.parse('2027-01-01T02:00:00Z') }), false);
+});
+
+test('ranking rejects undated and future-dated snippet copy', () => {
+    const nowMs = Date.parse('2027-01-01T00:00:00Z');
+    const plan = planRealtimeRequest(routeFor('traffic'), { placeLabel: 'Bengaluru' });
+    const ranked = rankRealtimeEvidence([
+        { title: 'Bengaluru traffic undated', snippet: 'Bengaluru traffic page copy' },
+        { title: 'Bengaluru traffic future', snippet: 'Bengaluru traffic', publishedAt: '2027-06-01T00:00:00Z' },
+        { title: 'Bengaluru traffic inferred', snippet: 'Bengaluru traffic', date: '2026-12-31', dateOrigin: 'inferred' },
+        { title: 'Bengaluru traffic now', snippet: 'Bengaluru traffic moving', publishedAt: '2026-12-31T23:00:00Z' }
+    ], plan, { nowMs });
+    assert.deepEqual(ranked.map(s => s.title), ['Bengaluru traffic now']);
+});

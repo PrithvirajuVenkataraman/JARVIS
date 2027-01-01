@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import visionHandler from '../api/vision.js';
-import { extractTextFromImage } from '../api/_lib/vision-extract.js';
+import { extractTextFromImage, extractDocumentWithGemini } from '../api/_lib/vision-extract.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 function response() { const res = new EventEmitter(); return Object.assign(res, { headers: {}, statusCode: 200, setHeader(k, v) { this.headers[k] = v; }, status(code) { this.statusCode = code; return this; }, json(data) { this.data = data; this.writableEnded = true; return this; }, end() { this.writableEnded = true; } }); }
@@ -441,4 +441,34 @@ test('ocr task cascades to alternate Gemini vision model after initial Gemini 42
     assert.match(calls[1], /groq\.com/);
     assert.match(calls.at(-1), /gemini-3\.5-flash-lite/);
     assert.match(res.data.response, /HELLO 2026/);
+}));
+
+test('bughunt C1: MAX_TOKENS OCR is partial, and a complete fallback wins', async () => environment(async () => {
+    const methods = [];
+    globalThis.fetch = async (url) => {
+        methods.push(String(url).includes('api.groq.com') ? 'groq' : 'gemini');
+        if (methods.length === 1) {
+            return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: JSON.stringify({ fullText: 'Page one only, cut off mid-' }) }] } }] });
+        }
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ fullText: 'Page one complete. Page two complete.' }) } }] });
+    };
+    const result = await extractTextFromImage({ imageBase64: png, mimeType: 'image/png' });
+    assert.deepEqual(methods, ['gemini', 'groq']);
+    assert.equal(result.partial, false);
+    assert.match(result.text, /Page two complete/);
+}));
+
+test('bughunt C1: truncated document OCR reports partial instead of complete', async () => environment(async () => {
+    globalThis.fetch = async () => Response.json({
+        candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '--- Page 1 ---\nAlpha\n\n--- Page 2 ---\nBeta cut off' }] } }]
+    });
+    const result = await extractDocumentWithGemini({
+        mimeType: 'application/pdf',
+        base64: Buffer.from('%PDF-1.4 fake').toString('base64'),
+        filename: 'doc.pdf'
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.truncated, true);
+    assert.equal(result.partial, true);
+    assert.equal(result.finishReason, 'MAX_TOKENS');
 }));

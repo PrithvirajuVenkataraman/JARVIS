@@ -1159,3 +1159,27 @@ test('audit batch5 bug17: library/vet/police/school/parking/bookstore etc are re
     });
     assert.match(answer.response, /libraries near Bengaluru/);
 });
+
+test('bughunt H5: highest-rated place beyond the old 24-place pre-rating pool survives', async () => {
+    clearPlacesCache();
+    const many = Array.from({ length: 40 }, (_, i) => ({
+        type: 'node', id: i + 1, lat: 12.972 + (i + 1) * 0.001, lon: 77.595,
+        tags: { name: `Place${String(i + 1).padStart(2, '0')}`, amenity: 'restaurant', opening_hours: '24/7' }
+    }));
+    const result = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '' },
+        userLocation: ORIGIN,
+        fetchFn: async url => {
+            if (String(url).includes('open-meteo')) return { ok: true, json: async () => ({ timezone: 'Asia/Kolkata' }) };
+            return { ok: true, json: async () => ({ elements: many }) };
+        },
+        searchFn: async () => ({
+            sources: [{ title: 'reviews', description: 'Place40 rated 4.9/5 by diners', url: 'https://reviews.example.com/x', domain: 'reviews.example.com' }],
+            ragText: ''
+        }),
+        now: NOW, timeZone: 'Asia/Kolkata'
+    });
+    assert.equal(result.places[0].name, 'Place40',
+        'farthest place was outside the old nearest-24 pool, so its rating never attached');
+    assert.equal(result.places[0].rating, 4.9);
+});

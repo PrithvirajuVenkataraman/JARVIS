@@ -27,10 +27,15 @@ export const COMPLETION_NOTICES = Object.freeze({
 });
 
 export function publicCompletion(payload) {
-    if (Object.hasOwn(COMPLETION_NOTICES, payload?.completionStatus)) return payload.completionStatus;
-    if (payload?.guardrailBlocked) return 'safety';
+    if (payload?.guardrailBlocked || payload?.completionStatus === 'safety') return 'safety';
+    // A structured dead end outranks a generic transport completion:
+    // auto-escalation can finish the stream ('complete') while the
+    // answer itself is unavailable, and that must never render or
+    // record as a complete answer.
     if (payload?.provenance === 'labeled_model_fallback') return 'partial';
-    if (['partial', 'unavailable'].includes(payload?.answerStatus)) return payload.answerStatus;
+    if (payload?.answerStatus === 'unavailable' || payload?.completionStatus === 'unavailable') return 'unavailable';
+    if (payload?.answerStatus === 'partial') return 'partial';
+    if (Object.hasOwn(COMPLETION_NOTICES, payload?.completionStatus)) return payload.completionStatus;
     if (payload?.truncated) {
         const status = classifyCompletion({ finishReason: payload.finishReason });
         return status === 'complete' ? 'interrupted' : status;
@@ -82,26 +87,20 @@ export function isRetryableTerminalPayload(payload, signal) {
     const code = String(payload.code || payload.error?.code || payload.failureCode || '').toLowerCase();
     const intent = String(payload.intent || '').toLowerCase();
     if (TERMINAL_NO_RETRY_CODES.includes(code) || TERMINAL_NO_RETRY_CODES.includes(intent)) return false;
-    if (payload.retryable === false) return false;
-    if (payload.retryable === true) return true;
-    if (['service_error', 'service_unavailable', 'provider_error', 'timeout'].includes(code)
-        || ['service_error', 'service_unavailable'].includes(intent)) return true;
+    // Single owner, structured signal only: the server marks a
+    // transient dead end retryable:true. Honest evidence outcomes
+    // (no qualifying sources, insufficient coverage) and wording like
+    // "please retry" never earn an automatic second generation.
+    if (payload.retryable !== true) return false;
+    const deliberateProvenance = ['evidence_policy', 'labeled_model_fallback', 'model_knowledge_fallback', 'clarification', 'no_sources']
+        .includes(String(payload.provenance || '').toLowerCase())
+        || String(payload.provider || '').toLowerCase() === 'evidence_policy';
+    if (deliberateProvenance) return false;
     const answerStatus = String(payload.answerStatus || '').toLowerCase();
-    const provenance = String(payload.provenance || '').toLowerCase();
-    if (answerStatus === 'unavailable') {
-        // Web-off / evidence-policy and labelled model-knowledge answers
-        // are deliberate outcomes, not transient failures.
-        if (['evidence_policy', 'labeled_model_fallback', 'model_knowledge_fallback',
-            'clarification'].includes(provenance)) return false;
-        if (String(payload.provider || '').toLowerCase() === 'evidence_policy') return false;
-        return true;
-    }
     const completion = String(payload.completionStatus || '').toLowerCase();
-    const text = String(payload.response || payload.content || payload.text || '').trim();
-    if (!['unavailable', 'interrupted', 'timeout'].includes(completion)) return false;
-    // Deploy-skew guard: older servers sent the dead end as text with
-    // only a completion status. Structured fields above remain primary.
-    return !text || /\bplease (?:try again|retry)\b/i.test(text);
+    return answerStatus === 'unavailable'
+        || ['unavailable', 'interrupted', 'timeout'].includes(completion)
+        || ['service_error', 'service_unavailable', 'provider_error', 'timeout', 'research_unavailable'].includes(code);
 }
 
 // A recovery response only counts if it is a real answer. A second
@@ -116,7 +115,13 @@ export function isUsableRecoveryPayload(payload, { requireComplete = false } = {
     if (TERMINAL_NO_RETRY_CODES.includes(code)) return false;
     const answerStatus = String(payload.answerStatus || '').toLowerCase();
     if (answerStatus === 'unavailable') return false;
-    const completion = publicCompletion(payload);
-    if (requireComplete) return completion === 'complete' && answerStatus !== 'partial';
-    return ['complete', 'partial'].includes(completion) || ['complete', 'partial'].includes(answerStatus);
+    // Statusless recovery is rejected: a bare text payload (deploy
+    // skew, truncated proxy JSON) is not proof of a finished answer.
+    const explicitStatus = ['complete', 'partial'].includes(answerStatus)
+        ? answerStatus
+        : ['complete', 'partial'].includes(String(payload.completionStatus || '').toLowerCase())
+            ? String(payload.completionStatus).toLowerCase() : '';
+    if (!explicitStatus) return false;
+    if (requireComplete) return explicitStatus === 'complete' && answerStatus !== 'partial';
+    return true;
 }

@@ -144,7 +144,13 @@ export async function extractTextFromImage({ mimeType = 'image/jpeg', imageBase6
         summary: String(parsed?.summary || '').trim(),
         method: 'vision_ocr',
         provider: result.provider,
-        model: result.model
+        model: result.model,
+        // MAX_TOKENS / length cutoffs are partial OCR, never complete:
+        // callers must disclose (and merge other evidence) instead of
+        // presenting a truncated transcription as the whole document.
+        partial: result.truncated === true,
+        truncated: result.truncated === true,
+        finishReason: result.finishReason || ''
     };
 }
 
@@ -161,6 +167,7 @@ function getVisionProviders(customKeys = null) {
 }
 
 async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }) {
+    let partialResult = null;
     if (providers.geminiApiKey) {
         const text = await callGeminiVision({
             apiKey: providers.geminiApiKey,
@@ -171,7 +178,8 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
             allowCompatibilityRetry: !providers.groqApiKey,
             failures: providers.failures
         });
-        if (text?.text) return { ...text, provider: 'gemini' };
+        if (text?.text && !text.truncated) return { ...text, provider: 'gemini' };
+        if (text?.text) partialResult = { ...text, provider: 'gemini' };
     }
     if (providers.groqApiKey) {
         const text = await callGroqVisionText({
@@ -182,8 +190,12 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
             imageBase64,
             failures: providers.failures
         });
-        if (text?.text) return { ...text, provider: 'groq' };
+        if (text?.text && !text.truncated) return { ...text, provider: 'groq' };
+        if (text?.text && (!partialResult || text.text.length > partialResult.text.length)) {
+            partialResult = { ...text, provider: 'groq' };
+        }
     }
+    if (partialResult) return partialResult;
     const failure = visionFailurePayload(true, providers.failures);
     throw Object.assign(new Error(failure.response), { code: failure.code });
 }
@@ -224,7 +236,12 @@ export async function extractDocumentWithGemini({
         failures
     });
     if (text?.text?.trim()) {
-        return { ok: true, text: text.text.trim(), model: text.model, provider: 'gemini', method: 'gemini_document_api' };
+        return {
+            ok: true, text: text.text.trim(), model: text.model, provider: 'gemini',
+            method: 'gemini_document_api',
+            partial: text.truncated === true, truncated: text.truncated === true,
+            finishReason: text.finishReason || ''
+        };
     }
     const failure = visionFailurePayload(true, failures);
     return { ok: false, text: '', error: failure.response || 'Could not extract document via Gemini API.', code: failure.code };
@@ -263,7 +280,8 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
             if (!response.ok) { failures.push({ status: response.status }); continue; }
             const data = await response.json();
             const text = extractGroqText(data);
-            if (text) return { text, model };
+            const finishReason = String(data?.choices?.[0]?.finish_reason || '');
+            if (text) return { text, model, finishReason, truncated: finishReason === 'length' };
         } catch (error) { failures.push({ status: error.status, name: error.name }); }
     }
     return '';
@@ -339,7 +357,13 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 }
                 const data = await response.json();
                 const text = extractGeminiText(data);
-                if (text) return { text, model };
+                const finishReason = String(data?.candidates?.[0]?.finishReason || '');
+                if (text) {
+                    return {
+                        text, model, finishReason,
+                        truncated: /^(?:MAX_TOKENS|MAX_OUTPUT_TOKENS|LENGTH)$/i.test(finishReason)
+                    };
+                }
             } catch (error) { failures.push({ status: error.status, name: error.name }); }
         }
     }
@@ -353,7 +377,7 @@ async function fetchWithTimeout(url, init = {}) {
     const { timeoutMs: _discard, ...fetchInit } = init;
     try {
         const signal = fetchInit.signal ? AbortSignal.any([fetchInit.signal, controller.signal]) : controller.signal;
-        return await fetch(url, { ...fetchInit, signal, jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } } });
+        return await fetch(url, { ...fetchInit, signal, jarvisBudget: { purpose: 'extraction', allowIncompleteDraft: true, responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } } });
     } finally {
         clearTimeout(timeout);
     }

@@ -175,10 +175,12 @@ async function handler(req, res) {
                 customKeys: { groqKey: providers.groqApiKey, geminiKey: providers.geminiApiKey }
             });
             if (!extracted.ok) return sendVisionError(res, 502, 'empty_provider_response', 'No readable text was extracted.');
-            return res.status(200).json({ success: true, task, response: extracted.text, completionStatus: 'complete',
+            const partialNote = extracted.partial ? '\n\n[Note: OCR reached its output limit; this transcription may be incomplete.]' : '';
+            return res.status(200).json({ success: true, task, response: `${extracted.text}${partialNote}`,
+                completionStatus: extracted.partial ? 'output_limit' : 'complete', partial: extracted.partial === true,
                 provider: extracted.provider, modelUsed: extracted.model,
                 visionModel: { provider: extracted.provider, model: extracted.model },
-                details: { fullText: extracted.text, textDetected: [extracted.text], summary: extracted.summary } });
+                details: { fullText: extracted.text, textDetected: [extracted.text], summary: extracted.summary, partial: extracted.partial === true } });
         }
 
         const trimmedPrompt = String(prompt || '').trim();
@@ -826,7 +828,8 @@ async function solveTranscribedWorksheet({ providers, mimeType, imageBase64, pro
     const ocr = await extractTextFromImage({ mimeType, imageBase64,
         prompt: 'Transcribe this worksheet only. Preserve every numbered question, equation limit, exponent, unit and label. Mark illegible content as unclear.',
         customKeys: { groqKey: providers.groqApiKey, geminiKey: providers.geminiApiKey } });
-    if (!ocr.ok || !ocr.text || !inspectPromptSecurity(ocr.text).safe) return null;
+    // A truncated transcription must not be solved as if complete.
+    if (!ocr.ok || !ocr.text || ocr.partial || !inspectPromptSecurity(ocr.text).safe) return null;
     const details = { pipeline: 'ocr-then-solve', fullText: ocr.text, textDetected: [ocr.text],
         extraction: { provider: ocr.provider, model: ocr.model } };
     let solution;

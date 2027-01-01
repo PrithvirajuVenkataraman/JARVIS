@@ -250,9 +250,23 @@ test('remote research: token alias, error and NO_SOURCES terminal order', async 
         },
         uiCallbacks: {}
     }, helpers);
-    assert.deepEqual(controller.transitions, ['SEARCHING', 'SEARCHING', 'NO_SOURCES', 'COMPLETE'],
-        'unavailable retries once, then NO_SOURCES renders before COMPLETE');
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'NO_SOURCES', 'COMPLETE'],
+        'honest no-sources unavailable is terminal: no automatic second generation');
     assert.equal(result.provenance, 'no_sources');
+
+    controller = makeController();
+    result = await executeRemoteResearch(controller, {
+        query: 'q', assistantMessageId: 'm2b',
+        researchStreamFn: async ({ onEvent }) => {
+            onEvent('sources', { sources: [] });
+            onEvent('done', { content: 'Service unavailable.', sources: [], provenance: 'synthesis_fallback',
+                answerStatus: 'unavailable', retryable: true, failureCode: 'research_unavailable' });
+        },
+        uiCallbacks: {}
+    }, helpers);
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'SEARCHING', 'COMPLETE'],
+        'structured retryable transient retries once, then terminates');
+    assert.equal(result.answerStatus, 'unavailable');
 
     controller = makeController();
     result = await executeRemoteResearch(controller, {

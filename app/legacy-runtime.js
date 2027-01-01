@@ -3975,6 +3975,7 @@ async function streamChatCompletion(payload, options = {}) {
         stream: true
     });
     let response;
+    let streamNetRetried = options?._streamNetRetried === true;
     try {
         try {
             response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
@@ -3985,6 +3986,7 @@ async function streamChatCompletion(payload, options = {}) {
             });
         } catch (fetchErr) {
             if (!isTransientNetDrop(fetchErr) || options?._streamNetRetried === true) throw fetchErr;
+            streamNetRetried = true;
             await new Promise(resolve => setTimeout(resolve, 600));
             if (signal?.aborted || boundedStream.signal.aborted || streamTimedOut) throw fetchErr;
             response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
@@ -4021,7 +4023,7 @@ async function streamChatCompletion(payload, options = {}) {
         if (text && typeof options?.onToken === 'function') {
             options.onToken(text);
         }
-        return data;
+        return streamNetRetried ? { ...data, streamNetRetried: true } : data;
     }
     if (!response.ok || !response.body) {
         clearTimeout(deadlineTimer);
@@ -4144,7 +4146,8 @@ async function streamChatCompletion(payload, options = {}) {
             resetIdleTimer();
             const nextState = event.data?.state || 'THINKING';
             const isAutoEscalation = event.data?.autoEscalation === true || event.data?.stage === 'auto_escalation';
-            if (firstDeltaLogged && (nextState === 'SEARCHING' || event.data?.stage) && !isAutoEscalation) return; // late status never repaints over answer
+            if (isAutoEscalation) options.autoEscalationActive = true;
+            if (firstDeltaLogged && (nextState === 'SEARCHING' || event.data?.stage) && !isAutoEscalation && !options.autoEscalationActive) return; // late status never repaints over answer
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
             if (isAutoEscalation && event.data?.label) options.autoEscalationLabel = String(event.data.label);
@@ -4306,6 +4309,7 @@ async function streamChatCompletion(payload, options = {}) {
             options.sources = [];
             options.readingSources = [];
             options.autoEscalationLabel = '';
+            options.autoEscalationActive = false;
             const id = ensureStreamMessage();
             // Regeneration reuses this message id: the old phase entry,
             // expanded set and source bar must not leak into the new
@@ -4324,6 +4328,18 @@ async function streamChatCompletion(payload, options = {}) {
         if (event.event === 'correction') {
             noteComposerProgress();
             if (typeof event.data?.text !== 'string') return;
+            // A correction replaces the streamed text: speech queued
+            // from the old text is stale and must not be spoken. Reset
+            // the speech queue and feed the corrected text (or only
+            // the new suffix when the correction extends the old text).
+            if (isConverseStream && streamingConverseSpeech.active && streamingConverseSpeech.turnId === activeTurnId) {
+                if (accumulated && event.data.text.startsWith(accumulated)) {
+                    feedStreamingConverseDelta(event.data.text.slice(accumulated.length), activeTurnId);
+                } else if (event.data.text !== accumulated) {
+                    startStreamingConverseSpeech(activeTurnId);
+                    feedStreamingConverseDelta(event.data.text, activeTurnId);
+                }
+            }
             accumulated = event.data.text;
             updateStreamingAssistantMessage(ensureStreamMessage(), accumulated, {
                 userMessage, streaming: true, canonical: true,
@@ -4333,6 +4349,8 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'done') {
+            options.autoEscalationActive = false;
+            options.autoEscalationLabel = '';
             donePayload = event.data || {};
             if (Array.isArray(donePayload.research?.diagnostics)) {
                 const ggDiag = donePayload.research.diagnostics.findLast(d => d?.provider === 'gemini_grounding');
@@ -4361,13 +4379,28 @@ async function streamChatCompletion(payload, options = {}) {
             const id = ensureStreamMessage();
 
             rememberPlacesContext(donePayload);
-            if (isConverseStream) {
+            // Hold TTS on a retryable dead end: recovery gets one chance
+            // to replace it before anything is spoken. askGeminiAI
+            // releases the hold with the final text either way.
+            const holdSpeechForRecovery = isConverseStream
+                && window.JarvisResponseProtocol.isRetryableTerminalPayload?.(donePayload, signal);
+            if (holdSpeechForRecovery) donePayload = { ...donePayload, ttsHeldForRecovery: true };
+            if (isConverseStream && !holdSpeechForRecovery) {
                 // Places answers carry a spokenSummary (top 3, no URLs or
-                // addresses); prefer it over the chat text.
+                // addresses); prefer it over the chat text. It replaces
+                // whatever streamed, so queued speech from the streamed
+                // text must be reset, not spoken before the summary.
+                // Same when the final response corrects the streamed
+                // text instead of extending it.
+                const replacesStreamed = Boolean(donePayload.spokenSummary)
+                    || Boolean(accumulated && doneResponse
+                        && !doneResponse.startsWith(accumulated)
+                        && !accumulated.startsWith(doneResponse));
                 finishStreamingConverseSpeech(
                     donePayload.spokenSummary || doneResponse || accumulated || '',
                     activeTurnId,
-                    donePayload.spokenSummary ? '' : accumulated
+                    donePayload.spokenSummary ? '' : accumulated,
+                    { replaceStreamed: replacesStreamed }
                 );
             }
             hideThinkingIndicator(true);
@@ -4572,6 +4605,7 @@ async function streamChatCompletion(payload, options = {}) {
         partialRecovery: ['interrupted', 'timeout'].includes(window.JarvisResponseProtocol.publicCompletion(donePayload)),
         ...(accumulatedThought ? { thought: accumulatedThought } : {}),
         streamedToChat: Boolean(assistantMessageId),
+        ...(streamNetRetried ? { streamNetRetried: true } : {}),
         assistantMessageId
     };
 }
@@ -4725,9 +4759,10 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         const protocol = window.JarvisResponseProtocol;
         const terminalRecovery = Boolean(terminalPayload
             && protocol.isRetryableTerminalPayload?.(terminalPayload, controller.signal));
-        if (recoveryAttempted || requestOptions?.stream !== true || !requestPayload || !latencyTrace.apiStartedAt
-            || requestPayload.voiceMode === true
-            || (Array.isArray(requestPayload.images) && requestPayload.images.length > 0)
+        // Single owner: a stream that already net-retried does not
+        // earn a third generation from this recovery layer.
+        if (error?.streamNetRetried || partial?.streamNetRetried || terminalPayload?.streamNetRetried || data?.streamNetRetried) return null;
+        if (recoveryAttempted || !requestPayload || !latencyTrace.apiStartedAt
             || (!partial && !terminalRecovery && String(data?.response || data?.text || '').trim())
             || (!terminalRecovery && !protocol.shouldRecoverEmptyStream(error, controller.signal))) return null;
         const recoveryTimeout = protocol.streamRecoveryTimeout(requestPayload,
@@ -4737,7 +4772,14 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         recoveryAttempted = true;
         const recoveryMessageId = String(partial?.assistantMessageId || terminalPayload?.assistantMessageId || error?.assistantMessageId || '').trim();
         const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
+        const releaseHeldSpeech = text => {
+            if (terminalPayload?.ttsHeldForRecovery === true && String(text || '').trim()
+                && typeof finishStreamingConverseSpeech === 'function') {
+                finishStreamingConverseSpeech(String(text), activeResponseRenderContext?.turnId || '');
+            }
+        };
         const restoreTerminal = () => {
+            if (terminalRecovery) releaseHeldSpeech(terminalPayload.response || terminalPayload.content || terminalPayload.text || '');
             if (!terminalRecovery || !recoveryMessageId) return;
             updateStreamingAssistantMessage(recoveryMessageId,
                 String(terminalPayload.response || terminalPayload.content || terminalPayload.text || ''), {
@@ -4786,6 +4828,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             window.__jarvisServiceUnavailable = false;
             return {
                 ...directRes, response: cleanDirect, text: cleanDirect, completionStatus,
+                // Sources already retrieved survive a recovery answer
+                // that carries none of its own.
+                sources: Array.isArray(directRes?.sources) && directRes.sources.length
+                    ? directRes.sources
+                    : (Array.isArray(terminalPayload?.sources) ? terminalPayload.sources
+                        : Array.isArray(partial?.sources) ? partial.sources : []),
                 assistantMessageId: recoveryMessageId, streamedToChat: false,
                 recoveredFromTerminal: terminalRecovery || undefined,
                 intent: directRes?.intent || requestOptions?.intent || 'chat'
@@ -5106,14 +5154,16 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             if (recovered) return recovered;
             return data;
         }
-        if (requestOptions?.stream === true
-            && window.JarvisResponseProtocol.isRetryableTerminalPayload?.(data, controller.signal)) {
+        if (window.JarvisResponseProtocol.isRetryableTerminalPayload?.(data, controller.signal)) {
             // Live search finished as a dead end ("please retry" done
             // payload). Retry once automatically, bounded by the turn
             // budget, before that text is ever the final answer.
             const failure = { code: 'service_unavailable', assistantMessageId: data.assistantMessageId };
             const recovered = await retryStreamOnce(failure, null, data).catch(() => null);
             if (recovered) return recovered;
+            if (data.ttsHeldForRecovery && typeof finishStreamingConverseSpeech === 'function') {
+                finishStreamingConverseSpeech(data.spokenSummary || data.response || '', activeResponseRenderContext?.turnId || '');
+            }
             return data;
         }
         if (requestOptions?.stream !== true && data?.needsDeviceLocation === true) {
@@ -7940,7 +7990,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 } catch (_) {}
             }
             candidates.sort((a, b) => b.length - a.length);
-            return String(candidates[0] || '').slice(0, 1800).trim();
+            // Strip any legacy interruption marker a candidate picked
+            // up from stored history: it must never re-enter context.
+            return String(candidates[0] || '')
+                .replace(/\n?\[Interrupted by user (?:mid-reply|before response completed)\]\s*$/i, '')
+                .slice(0, 1800).trim();
         }
 
         function markTurnInterrupted(turnId) {
@@ -7948,15 +8002,19 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!turn) return;
             turn.interrupted = true;
             const partialReply = extractInterruptedPartialReply(turnId, turn);
-            const interruptedAiText = partialReply
-                ? `${partialReply}\n[Interrupted by user mid-reply]`
-                : '[Interrupted by user before response completed]';
+            // The partial reply is kept for steering/resume, but no
+            // interruption marker is recorded: it used to persist in
+            // history (and reappear on reload / in model context),
+            // which is exactly the label that must never be shown.
+            // turn.interrupted above is the internal-only record.
             window.JarvisConversation?.discardTurn?.(turnId);
             if (turn.rawPrompt) {
                 const srcLabel = turn.source || 'text';
                 window.JarvisConversation?.recordTurn?.({ role: 'user', text: turn.rawPrompt, turnId, source: srcLabel });
-                window.JarvisConversation?.recordTurn?.({ role: 'assistant', text: interruptedAiText, turnId, source: srcLabel });
-                saveToHistory(turn.rawPrompt, interruptedAiText, { turnId, recordSession: false, recordContext: false });
+                if (partialReply) {
+                    window.JarvisConversation?.recordTurn?.({ role: 'assistant', text: partialReply, turnId, source: srcLabel });
+                }
+                saveToHistory(turn.rawPrompt, partialReply, { turnId, recordSession: false, recordContext: false });
             } else {
                 conversationHistory = conversationHistory.filter(item => item.turnId !== turnId);
                 saveConversationHistory();
@@ -10658,13 +10716,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (allowEmptyAssistant) {
                 messageDiv.style.display = 'none';
             }
-            const messageTurnId = meta?.detached
-                ? ''
-                : String(
-                    Object.prototype.hasOwnProperty.call(meta || {}, 'turnId')
-                        ? meta.turnId
-                        : (activeResponseRenderContext?.turnId || '')
-                ).trim();
+            const messageTurnId = String(
+                Object.prototype.hasOwnProperty.call(meta || {}, 'turnId')
+                    ? meta.turnId
+                    : (meta?.detached ? '' : (activeResponseRenderContext?.turnId || ''))
+            ).trim();
+            const rowMessageId = String(meta?.messageId || '').trim()
+                || (isUser && messageTurnId ? `msg_${messageTurnId}_user` : '');
+            if (rowMessageId) messageDiv.dataset.messageId = rowMessageId;
             if (messageTurnId) messageDiv.dataset.turnId = messageTurnId;
 
             if (isUser) {
@@ -10715,7 +10774,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const avatarHtml = '';
                 const sourceFooterHtml = allowEmptyAssistant ? '' : (sourcePresentation.footerHtml || '');
 
-                const messageId = createAssistantMessageId();
+                const messageId = String(meta?.messageId || '').trim() || createAssistantMessageId();
                 const sourceTurn = getConversationTurn(messageTurnId);
                 const priorUserPrompt = String(meta?.userMessage || sourceTurn?.rawPrompt || '').trim();
                 const plainMessageText = hasHtmlContent
@@ -10960,6 +11019,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (!meta?.skipRecord && !meta?.restored) {
                     chatHistory.push({ text: displayText, isUser });
                     recordActiveChatMessage('assistant', meta?.canonical ? parsedThought.answer : parsedThought.answer.trim() || displayText, messageTurnId, {
+                        id: messageId,
                         modelUsed: meta.modelUsed || meta.model || '', provider: meta.provider || '',
                         completionStatus: meta.completionStatus, qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                     });
@@ -10986,6 +11046,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!meta?.skipRecord && !meta?.restored) {
                 chatHistory.push({ text: displayText, isUser });
                 recordActiveChatMessage(isUser ? 'user' : 'assistant', displayText, messageTurnId, {
+                    id: rowMessageId,
                     attachments: meta?.attachments
                 });
             }
@@ -11378,7 +11439,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const turnSource = String(turn?.source || meta?.turnSource || activeResponseRenderContext?.source || '').toLowerCase();
             const isConverse = turnSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
             if (isConverse) {
-                finishStreamingConverseSpeech(meta?.spokenSummary || cleanText, turnId);
+                finishStreamingConverseSpeech(meta?.spokenSummary || cleanText, turnId, '', {
+                    replaceStreamed: Boolean(meta?.spokenSummary)
+                });
             } else {
                 speakConverseReply(meta?.spokenSummary || cleanText, turn);
             }
@@ -12385,7 +12448,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             processStreamingSpeechQueue();
         }
 
-        function finishStreamingConverseSpeech(finalFullText, turnId, streamedText = '') {
+        function finishStreamingConverseSpeech(finalFullText, turnId, streamedText = '', options = {}) {
             if (turnId && getConversationTurn(turnId)?.interrupted) return;
             const speech = streamingConverseSpeech;
             if (turnId && speech?.turnId === turnId && (speech.completed || !speech.active)) return;
@@ -12398,7 +12461,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             // Verified replies can arrive only in done, or replace a provisional
             // fragment. Use the final answer until speech has actually been queued.
             const answer = String(finalFullText || '');
-            if (!speech.enqueuedSegments.length && answer.trim()) {
+            if (options?.replaceStreamed && answer.trim()
+                && (speech.enqueuedSegments.length || speech.queue.length
+                    || speech.spokenSegments.length || speech.rawBuffer.trim())) {
+                // Corrected text / spokenSummary replaces the streamed
+                // text: drop every queued/held segment from the old
+                // text and speak only the replacement. (Already-audible
+                // speech cannot be unsaid; restarting with the correct
+                // text beats continuing with the wrong one.)
+                startStreamingConverseSpeech(turnId);
+                feedStreamingConverseDelta(answer, turnId);
+            } else if (!speech.enqueuedSegments.length && answer.trim()) {
                 speech.rawBuffer = '';
                 speech.tagBuffer = '';
                 speech.inThinking = false;
@@ -13106,6 +13179,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             // budgeted once — never duplicate the document in prompt+grounding.
             let followEvidenceText = grounding.selectedText;
             let followEntityResolution = null;
+            let followCoverageDisclosure = '';
             if (grounding.kind === 'attachment' && Array.isArray(grounding.docs) && grounding.docs.length
                 && window.JarvisAttachments?.buildDocumentGroundingBudget) {
                 const retrievalQuery = [userText, grounding.originalRequest || ''].filter(Boolean).join(' ');
@@ -13114,11 +13188,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 });
                 if (followBudget?.text) followEvidenceText = followBudget.text;
                 followEntityResolution = followBudget?.entityResolution || null;
+                // Follow-ups never run the map-reduce pass: when the
+                // evidence is a sampled preview over many segments,
+                // disclose that instead of implying every page was
+                // re-read for this follow-up.
+                if (followBudget?.coverage === 'map_reduce' && Array.isArray(followBudget.batches) && followBudget.batches.length > 1) {
+                    followCoverageDisclosure = `Coverage limit: the document evidence for this follow-up is a sampled preview across ${followBudget.batches.length} segments, not every page. State this limit plainly if the answer depends on completeness, and do not claim full-document coverage.`;
+                    followEvidenceText = `[${followCoverageDisclosure}]\n\n${followEvidenceText}`;
+                }
             }
             const entityNote = followEntityResolution?.matchedNames?.length
                 ? `The document ${followEntityResolution.ambiguous ? 'entities that could match the user\'s spelling (ambiguous — do not attribute one person\'s work to another; state the ambiguity)' : 'entity matching the user\'s spelling/pronouns'} is: ${followEntityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${followEntityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections.`
                 : '';
             const followInstruction = [
+                followCoverageDisclosure,
                 entityNote,
                 'This is a follow-up about the attached document already provided. Answer specifically from ALL supplied document evidence, not one captured sentence. Distinguish work explicitly attributed to the person from project work not attributed to them; never invent personal contributions. If no other explicit attribution exists in the evidence, say so plainly and summarise the relevant project work only as context, clearly labelled as not personally attributed.'
             ].filter(Boolean).join(' ');
@@ -15156,14 +15239,26 @@ async function sendTextInput(submission = {}) {
                         }) || { coverage: 'full', text: attachmentContext.combinedText || '', batches: [] };
 
                         let finalGroundedText = docBudget.text || attachmentContext.combinedText || '';
+                        let coverageDisclosure = '';
 
                         // Controlled map-reduce pass when massive multi-page documents exceed the routed context window on exhaustive prompts
                         if (docBudget.coverage === 'map_reduce' && Array.isArray(docBudget.batches) && docBudget.batches.length > 1) {
-                            const maxMapBatches = Math.min(docBudget.batches.length, 6);
+                            const totalBatches = docBudget.batches.length;
+                            const maxMapBatches = Math.min(totalBatches, 6);
+                            // Sample evenly across the whole document
+                            // (first and last included) instead of only
+                            // the first 6 segments, and disclose the
+                            // sampling: segments beyond the cap used to
+                            // vanish silently while the answer claimed
+                            // full-document coverage.
+                            const sampledIndexes = [...new Set(Array.from({ length: maxMapBatches }, (_, i) =>
+                                maxMapBatches === 1 ? 0 : Math.round(i * (totalBatches - 1) / (maxMapBatches - 1))))];
                             const mapNotes = [];
-                            for (let bIdx = 0; bIdx < maxMapBatches; bIdx++) {
+                            let failedMapBatches = 0;
+                            for (let sIdx = 0; sIdx < sampledIndexes.length; sIdx++) {
+                                const bIdx = sampledIndexes[sIdx];
                                 const batch = docBudget.batches[bIdx];
-                                showThinkingIndicator(`Synthesizing section ${bIdx + 1} of ${maxMapBatches}...`);
+                                showThinkingIndicator(`Synthesizing section ${sIdx + 1} of ${sampledIndexes.length}...`);
                                 const mapRes = await askGeminiAI(
                                     `Extract key facts, entities, numbers, and cite exact Page/Slide/Sheet references relevant to: ${attachmentRequest}`,
                                     {
@@ -15180,10 +15275,17 @@ async function sendTextInput(submission = {}) {
                                     }
                                 ).catch(() => null);
                                 const note = String(mapRes?.response || mapRes?.text || '').trim();
-                                if (note) mapNotes.push(`[Synthesized Segment ${bIdx + 1}/${maxMapBatches}]\n${note}`);
+                                if (note) mapNotes.push(`[Synthesized Segment ${bIdx + 1}/${totalBatches}]\n${note}`);
+                                else failedMapBatches += 1;
                             }
                             if (mapNotes.length) {
                                 finalGroundedText = mapNotes.join('\n\n---\n\n');
+                            }
+                            if (totalBatches > sampledIndexes.length || failedMapBatches > 0 || !mapNotes.length) {
+                                coverageDisclosure = !mapNotes.length
+                                    ? `Coverage limit: this document splits into ${totalBatches} segments and segment synthesis did not complete, so the evidence below is a sampled preview across the document, not every page. State this limit plainly in your answer and do not claim full-document coverage.`
+                                    : `Coverage limit: this document splits into ${totalBatches} segments; ${mapNotes.length} evenly spaced segment(s) were synthesized${failedMapBatches ? ` and ${failedMapBatches} segment(s) failed` : ''}, so parts of the document were not read for this answer. State this limit plainly in your answer and do not claim full-document coverage.`;
+                                finalGroundedText = `[${coverageDisclosure}]\n\n${finalGroundedText}`;
                             }
                         }
 
@@ -15205,6 +15307,7 @@ async function sendTextInput(submission = {}) {
                                 originalRequest: attachmentRequest,
                                 customInstruction: [
                                     attachmentContext.grounding.customInstruction || '',
+                                    coverageDisclosure,
                                     docBudget.entityResolution?.matchedNames?.length
                                         ? `The document ${docBudget.entityResolution.ambiguous ? 'entities that could match the user\'s spelling (ambiguous — do not attribute one person\'s work to another; state the ambiguity)' : 'entity matching the user\'s spelling'} is: ${docBudget.entityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${docBudget.entityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections. Synthesise ALL of that evidence properly — do not stop at one acknowledgement sentence. Distinguish work explicitly attributed to this person from project work the document does not attribute to them; never invent personal contributions. If no other explicit attribution exists, say so plainly and summarise relevant project work only as context, clearly labelled as not personally attributed. Cite Page/Slide/Sheet references.`
                                         : 'Synthesise all supplied document evidence properly; distinguish explicitly attributed facts from context and never invent details. Cite Page/Slide/Sheet references.'
@@ -22172,7 +22275,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     userMessage: userDisplayQuery,
                     sources,
                     onToken,
-                    preserveMessageOnAbort: true
+                    preserveMessageOnAbort: true,
+                    _streamNetRetried: true
                 });
                 if (streamResult?.thought) controller._streamedThought = String(streamResult.thought).trim();
                 return streamResult;
@@ -22864,9 +22968,13 @@ async function deleteAllLocalDataNow(selection = null) {
         }
         : { chats: true, memories: true, preferences: true, searchData: true };
     const clearAll = sel.chats && sel.memories && sel.preferences && sel.searchData;
-    const isChatKey = k => /(?:chat_session|chat_history|conversation|history|workspace|active_session)/i.test(k);
+    const isChatKey = k => /(?:chat_session|chat_history|conversation|history|workspace|active_session|composer_draft|active_empty_chat)/i.test(k);
     const isMemoryKey = k => /(?:memor|learned_pref|self_improving)/i.test(k);
     const isSearchKey = k => /(?:search_index|enhanced_recall)/i.test(k);
+    // Legacy keys from before the jarvis_/unify_ prefixes (BYOK keys
+    // especially must not survive a preferences/all-data removal).
+    const LEGACY_KEYS = ['groq_api_key', 'gemini_api_key'];
+    const isLegacyKey = k => LEGACY_KEYS.includes(k);
 
     if (sel.chats) clarificationFiles.clear();
     try {
@@ -22876,7 +22984,7 @@ async function deleteAllLocalDataNow(selection = null) {
         const keys = [];
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (!k || (!k.startsWith('unify_') && !k.startsWith('jarvis_'))) continue;
+            if (!k || (!k.startsWith('unify_') && !k.startsWith('jarvis_') && !isLegacyKey(k))) continue;
             if (clearAll) {
                 keys.push(k);
             } else if (sel.chats && isChatKey(k)) {
@@ -22885,17 +22993,28 @@ async function deleteAllLocalDataNow(selection = null) {
                 keys.push(k);
             } else if (sel.searchData && isSearchKey(k)) {
                 keys.push(k);
-            } else if (sel.preferences && !isChatKey(k) && !isMemoryKey(k) && !isSearchKey(k)) {
+            } else if (sel.preferences && (isLegacyKey(k) || (!isChatKey(k) && !isMemoryKey(k) && !isSearchKey(k)))) {
                 keys.push(k);
             }
         }
         keys.forEach(k => localStorage.removeItem(k));
+        try {
+            for (let i = sessionStorage.length - 1; i >= 0; i--) {
+                const k = sessionStorage.key(i);
+                if (k && (k.startsWith('jarvis_') || k.startsWith('unify_'))) sessionStorage.removeItem(k);
+            }
+        } catch (_) {}
+        window.JarvisPersistence?.cancel?.();
 
         if (sel.chats) {
             conversationHistory = [];
             conversationContext = [];
             chatSessions = [];
-            window.JarvisWorkspaceDurability?.workspaceDb?.clearAllSessions?.().catch?.(() => {});
+            activeChatSessionId = '';
+            // Await the durable clear before broadcasting or reporting
+            // success: fire-and-forget let other tabs (or a reload)
+            // resurrect the chats from IndexedDB.
+            await window.JarvisWorkspaceDurability?.workspaceDb?.clearAllSessions?.().catch?.(() => false);
             window.JarvisWorkspaceDurability?.workspaceTabSync?.broadcast?.('workspace_cleared', { ts: Date.now() });
             window.JarvisConversation?.reset?.();
             window.JarvisState?.resetConversationState?.();
@@ -26099,14 +26218,17 @@ function normalizeChatSession(raw) {
     const messages = Array.isArray(raw.messages)
         ? raw.messages
             .map(item => ({
+                ...(item?.id ? { id: String(item.id).slice(0, 160) } : {}),
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
                 text: String(item?.text ?? ''),
+                ...(item?.modelUsed ? { modelUsed: String(item.modelUsed).slice(0, 120) } : {}),
+                ...(item?.provider ? { provider: String(item.provider).slice(0, 60) } : {}),
                 ...(item?.thought ? { thought: String(item.thought).slice(0, 6000) } : {}),
                 ...(item?.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(item) } : {}),
                 ...window.JarvisClarification?.clarificationMetadata(item),
                 timestamp: String(item?.timestamp || raw.updatedAt || new Date().toISOString()),
                 turnId: String(item?.turnId || '').trim(),
-                ...(item.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
+                ...(item?.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
                 answerStatus: ['complete', 'partial', 'unavailable', 'clarification'].includes(item?.answerStatus) ? item.answerStatus : '',
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
                 sources: Array.isArray(item?.sources) ? item.sources.slice(0, 24) : [], // MAX_ANSWER_SOURCES: full cited list survives restore
@@ -26164,7 +26286,9 @@ function hydrateSessionMessagesFromHistory(session, legacyHistory = []) {
         }
     } catch (_) {}
 
-    // Also collect completed turns from other chat sessions in memory
+    // Completed turns from other sessions may only rejoin by turnId;
+    // matching another chat's identical question would transplant its
+    // answer into this chat.
     try {
         if (Array.isArray(chatSessions)) {
             for (const s of chatSessions) {
@@ -26172,12 +26296,14 @@ function hydrateSessionMessagesFromHistory(session, legacyHistory = []) {
                     for (let j = 0; j < s.messages.length; j++) {
                         const m = s.messages[j];
                         const nextM = s.messages[j + 1];
-                        if (m?.role === 'user' && nextM?.role === 'assistant' && nextM.text) {
+                        const otherTurnId = String(m?.turnId || nextM?.turnId || '').trim();
+                        if (otherTurnId && m?.role === 'user' && nextM?.role === 'assistant' && nextM.text) {
                             allHistory.push({
                                 user: m.text,
                                 ai: nextM.text,
-                                turnId: m.turnId || nextM.turnId || '',
-                                timestamp: nextM.timestamp || m.timestamp
+                                turnId: otherTurnId,
+                                timestamp: nextM.timestamp || m.timestamp,
+                                fromOtherSession: true
                             });
                         }
                     }
@@ -26195,13 +26321,14 @@ function hydrateSessionMessagesFromHistory(session, legacyHistory = []) {
             if (!next || next.role !== 'assistant') {
                 const userText = String(msg.text || '').trim().toLowerCase().replace(/\s+/g, ' ');
                 const turnId = String(msg.turnId || '').trim();
-                const match = allHistory.find(h => {
+                const matchIndex = allHistory.findIndex(h => {
                     if (!h?.ai || !String(h.ai).trim()) return false;
-                    if (turnId) return h.turnId === turnId;
+                    if (turnId && h.turnId === turnId) return true;
+                    if (h.fromOtherSession) return false;
                     const hUser = String(h.user || '').trim().toLowerCase().replace(/\s+/g, ' ');
-                    if (userText && hUser && (hUser === userText || hUser.includes(userText) || userText.includes(hUser))) return true;
-                    return false;
+                    return Boolean(userText && hUser && hUser === userText);
                 });
+                const match = matchIndex >= 0 ? allHistory.splice(matchIndex, 1)[0] : null;
                 if (match && match.ai) {
                     newMessages.push({
                         role: 'assistant',
@@ -26247,8 +26374,10 @@ function deduplicateChatSessions(list) {
             continue;
         }
         const firstUser = String(msgs.find(m => m?.role === 'user')?.text || '').trim().toLowerCase();
-        const lastText = String(msgs[msgs.length - 1]?.text || '').trim().toLowerCase();
-        const sig = `${String(s.title || '').trim().toLowerCase()}::${msgs.length}::${firstUser.slice(0, 120)}::${lastText.slice(0, 120)}`;
+        // Signature is the full transcript: chats sharing a title and
+        // first/last lines but differing in the middle are distinct.
+        const sig = JSON.stringify([String(s.title || '').trim().toLowerCase(),
+            msgs.map(m => [m?.role || '', String(m?.text || ''), String(m?.turnId || '')])]);
         if (firstUser && bySignature.has(sig)) {
             const idx = bySignature.get(sig);
             result[idx] = pickBest(result[idx], s);
@@ -26409,10 +26538,20 @@ function initWorkspaceMultiTabSync() {
             return;
         }
         if (msg.type === 'workspace_cleared') {
+            window.JarvisPersistence?.cancel?.();
             chatSessions = [];
+            activeChatSessionId = '';
+            conversationHistory = [];
+            conversationContext = [];
+            chatHistory = [];
+            const chatContainer = document.getElementById('chat-container');
+            if (chatContainer) chatContainer.innerHTML = '';
+            window.JarvisConversation?.reset?.();
+            window.JarvisState?.resetConversationState?.();
             window.JarvisUnifiedMemory?.unifiedMemoryStore?.load?.();
             if (typeof renderChatHistorySidebar === 'function') renderChatHistorySidebar();
             if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();
+            if (typeof updateChatEmptyStateVisibility === 'function') updateChatEmptyStateVisibility();
         }
     });
 }
@@ -26427,25 +26566,38 @@ if (typeof window !== 'undefined') {
 
 function loadChatSessions() {
     let repairedAny = false;
+    let saved = null;
     try {
-        const saved = localStorage.getItem(CHAT_SESSIONS_STORAGE_KEY);
+        saved = localStorage.getItem(CHAT_SESSIONS_STORAGE_KEY);
         const parsed = saved ? JSON.parse(saved) : [];
+        if (saved && !Array.isArray(parsed)) throw new Error('chat_sessions_not_array');
         const rawCount = Array.isArray(parsed) ? parsed.length : 0;
         chatSessions = Array.isArray(parsed)
             ? parsed.map(session => {
-                const normalized = normalizeChatSession(session);
-                if (normalized) {
-                    if (hydrateSessionMessagesFromHistory(normalized)) repairedAny = true;
-                    if (session && (normalized.title !== session.title || normalized.titleEdited !== session.titleEdited)) {
-                        repairedAny = true;
+                try {
+                    const normalized = normalizeChatSession(session);
+                    if (normalized) {
+                        if (hydrateSessionMessagesFromHistory(normalized)) repairedAny = true;
+                        if (session && (normalized.title !== session.title || normalized.titleEdited !== session.titleEdited)) {
+                            repairedAny = true;
+                        }
                     }
+                    return normalized;
+                } catch (_) {
+                    repairedAny = true;
+                    return null;
                 }
-                return normalized;
             }).filter(session => session && !isDeletedChatSession(session) && chatSessionHasUserMessage(session))
             : [];
         if (repairedAny || rawCount !== chatSessions.length) saveChatSessions();
     } catch (_) {
+        // Corrupt hot cache must not wipe chats: keep the raw payload
+        // for recovery and let IndexedDB hydration restore the list.
+        // Nothing is saved over the corrupt record from here.
         chatSessions = [];
+        try {
+            if (saved) localStorage.setItem('jarvis_chat_sessions_corrupt_backup_v1', saved);
+        } catch (_) {}
     }
     migrateLegacyHistoryToChatSession();
     initWorkspaceMultiTabSync();
@@ -26463,7 +26615,9 @@ function persistChatSessionsNow(options = {}) {
         const allValidSessions = deduplicateChatSessions(chatSessions)
             .filter(session => session && !isDeletedChatSession(session) && chatSessionHasUserMessage(session));
         const durableMax = window.JarvisWorkspaceDurability?.MAX_DURABLE_SESSIONS || 500;
-        const durableSessions = allValidSessions.slice(-durableMax);
+        const durableSessions = [...allValidSessions]
+            .sort((a, b) => Date.parse(String(a?.updatedAt || a?.createdAt || 0)) - Date.parse(String(b?.updatedAt || b?.createdAt || 0)))
+            .slice(-durableMax);
         const deletedIds = Array.from(getDeletedChatSessionIds());
 
         // Tier 1 (Primary Durable): Write full untruncated sessions asynchronously to IndexedDB
@@ -26512,8 +26666,11 @@ function compactChatSessionForStorage(session, options = {}) {
         messages: (Array.isArray(session.messages) ? session.messages : [])
             .slice(-maxMessages)
             .map(item => ({
+                ...(item?.id ? { id: String(item.id).slice(0, 160) } : {}),
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
                 text: item?.completionStatus ? String(item.text || '') : String(item?.text || '').slice(0, maxChars),
+                ...(item?.modelUsed ? { modelUsed: String(item.modelUsed).slice(0, 120) } : {}),
+                ...(item?.provider ? { provider: String(item.provider).slice(0, 60) } : {}),
                 ...(item?.thought ? { thought: String(item.thought).slice(0, 6000) } : {}),
                 timestamp: String(item?.timestamp || ''),
                 turnId: String(item?.turnId || ''),
@@ -27387,12 +27544,17 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
             persistActiveSessionSnapshot(effectiveTurnId);
             return;
         }
-        if (lastMsg.text === cleanText) {
+        if (lastMsg.text === cleanText && !effectiveTurnId && !String(lastMsg.turnId || '').trim()
+            && Date.now() - Date.parse(String(lastMsg.timestamp || 0)) < 2000) {
+            // Double-record guard only: identical consecutive messages
+            // with distinct turns (a second "yes") are real messages.
             return;
         }
     }
 
     session.messages.push({
+        id: String(extra?.id || extra?.messageId || '').trim()
+            || (effectiveTurnId ? `msg_${effectiveTurnId}_${normalizedRole}` : `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`),
         role: normalizedRole,
         text: cleanText || (attachments.length ? `Attached ${attachments.length} file${attachments.length === 1 ? '' : 's'}` : ''),
         timestamp: now,
@@ -27526,6 +27688,7 @@ function restoreChatSession(sessionId) {
         session.messages.forEach((item, index) => {
             if (item.role === 'user') priorUserPrompt = item.text;
             const restoredMessageId = addChatMessage(item.text, item.role === 'user', false, {
+                messageId: item.id || '',
                 turnId: item.turnId || '',
                 detached: true,
                 restored: true,

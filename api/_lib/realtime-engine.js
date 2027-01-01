@@ -110,13 +110,13 @@ export const REALTIME_DOMAINS = Object.freeze({
         answerFields: ['price', 'unit', 'place', 'asOf', 'source']
     }),
     opening_hours: domain({
-        label: 'opening hours', freshnessMs: 7 * DAY, maxEvidenceAgeMs: 45 * DAY, requiresEntity: true,
+        label: 'opening hours', freshnessMs: 7 * DAY, maxEvidenceAgeMs: 45 * DAY, requiresPlace: false, requiresEntity: true,
         providers: [
             { id: 'openstreetmap', kind: 'structured_api', authority: 0.7 },
             { id: 'web_search', kind: 'search', authority: 0.55 }
         ],
         querySuffixes: ['official opening hours open now'],
-        answerFields: ['openNow', 'hours', 'place', 'asOf', 'source']
+        answerFields: ['openNow', 'hours', 'entity', 'asOf', 'source']
     }),
     sports: domain({
         label: 'sports', freshnessMs: 3 * HOUR, maxEvidenceAgeMs: 4 * DAY, requiresPlace: false, requiresEntity: true,
@@ -162,6 +162,15 @@ export const REALTIME_DOMAINS = Object.freeze({
 });
 
 export const REALTIME_DOMAIN_IDS = Object.freeze(Object.keys(REALTIME_DOMAINS));
+// Domains anchored to a named entity (team, asset, venue) rather than a
+// place: a subject alone is a complete request, with no place and no
+// user-area anchoring. Derived from the registry, never from wording.
+export const ENTITY_ONLY_REALTIME_DOMAINS = Object.freeze(
+    REALTIME_DOMAIN_IDS.filter(id => REALTIME_DOMAINS[id].requiresEntity && !REALTIME_DOMAINS[id].requiresPlace)
+);
+export function isEntityOnlyRealtimeDomain(domain) {
+    return ENTITY_ONLY_REALTIME_DOMAINS.includes(domain);
+}
 
 // Router structured fields -> realtime domain. No wording inspection:
 // localCurrentRequest.domain wins, then verticalHint, then integration
@@ -214,6 +223,12 @@ export function planRealtimeRequest(route, { placeLabel = '', hasCoords = false 
 }
 
 function sourceTimeMs(source) {
+    // Inferred/event/modified dates never qualify as publication time.
+    if (source?.dateOrigin && source.dateOrigin !== 'published') {
+        const explicit = source?.publishedAt || source?.published || '';
+        const parsedExplicit = Date.parse(String(explicit));
+        return Number.isFinite(parsedExplicit) ? parsedExplicit : null;
+    }
     const raw = source?.publishedAt || source?.published || source?.date || source?.freshness || '';
     const parsed = Date.parse(String(raw));
     return Number.isFinite(parsed) ? parsed : null;
@@ -242,7 +257,19 @@ export function rankRealtimeEvidence(sources = [], plan, { nowMs = Date.now() } 
         const text = `${source?.title || ''} ${source?.snippet || ''} ${source?.extract || ''}`.toLowerCase();
         const publishedMs = sourceTimeMs(source);
         const ageMs = publishedMs === null ? null : nowMs - publishedMs;
+        // Future-dated evidence is not fresh evidence (small clock skew aside).
+        if (ageMs !== null && ageMs < -15 * 60_000) continue;
         if (ageMs !== null && ageMs > plan.maxEvidenceAgeMs && plan.timeScope !== 'scheduled') continue;
+        // Undated search/feed copy cannot prove a current fact: it is
+        // exactly how stale snippet dumps entered verified answers.
+        // Structured official providers answer live and may carry no
+        // publication stamp, so only they may pass undated.
+        if (publishedMs === null && plan.timeScope !== 'scheduled') {
+            const provider = plan.providers.find(p => p.id === source?.source);
+            const structured = provider?.kind === 'structured_api'
+                || source?.qualitySignals?.includes('official_api');
+            if (!structured) continue;
+        }
         const placeHit = placeTerms.some(term => text.includes(term));
         if (plan.requiresPlace && placeTerms.length && !placeHit) continue;
         if (WORLDWIDE_RE.test(text) && !placeHit) continue;

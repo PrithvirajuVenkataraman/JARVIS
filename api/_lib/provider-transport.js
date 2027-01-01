@@ -260,7 +260,10 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 await safeUpdate(() => manager.settle(receipt, { usage, finishReason: reason, truncated }));
                 attempt({ status: 'finished', completionStatus });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated, finishReason: reason, completionStatus, structured });
-                if (truncated && ((structured && !profile.allowIncompleteDraft) || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
+                // Extraction callers that merge/disclose partials (OCR page
+                // batches) opt in with allowIncompleteDraft; other
+                // extraction still discards a truncated response.
+                if (truncated && !profile.allowIncompleteDraft && (structured || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
                 return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
             }
             const reader = response.body.getReader();

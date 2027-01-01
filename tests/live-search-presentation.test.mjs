@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LIVE_SEARCH_ANSWER_RULES, selectAnswerSources, liveSearchPresentationData } from '../api/_lib/live-search-answer.js';
+import { LIVE_SEARCH_ANSWER_RULES, selectAnswerSources, liveSearchPresentationData, latestWindowCutoff, renumberAnswerCitations } from '../api/_lib/live-search-answer.js';
 import { composeFluentGroundedResponse, runResearch } from '../api/_lib/research-engine.js';
 import { normalizeReplyText } from '../app/reply-style.js';
 import { renderMarkdown } from '../app/markdown-renderer.js';
@@ -344,4 +344,39 @@ test('an uncooperative final writer is cancelled before the hard deadline and th
     assert.equal(events.at(-1)[0], 'done');
     assert.equal(events.filter(([event]) => event === 'done').length, 1);
     assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
+});
+
+test('latest window survives year boundary and keeps newest available', () => {
+    // Asked in January about last year: January items are superseded.
+    const cutoff = latestWindowCutoff('latest AI models in 2026',
+        [Date.parse('2026-12-20'), Date.parse('2026-01-10')], Date.parse('2027-01-05'));
+    assert.ok(cutoff > Date.parse('2026-01-10'));
+    const selected = selectAnswerSources('Latest AI models in 2026', [
+        { id: 1, url: 'https://a.example/dec', title: 'Dec model', date: '2026-12-20' },
+        { id: 2, url: 'https://b.example/jan', title: 'Jan model', date: '2026-01-10' }
+    ], { now: Date.parse('2027-01-05') });
+    assert.deepEqual(selected.map(s => s.id), [1]);
+    // No explicit year and nothing within 60 days: newest anchor wins,
+    // superseded older items still excluded.
+    const anchored = selectAnswerSources('Latest AI models', [
+        { id: 1, url: 'https://a.example/sep', title: 'Sep model', date: '2026-09-01' },
+        { id: 2, url: 'https://b.example/jan', title: 'Jan model', date: '2026-01-01' }
+    ], { now: Date.parse('2026-12-31') });
+    assert.deepEqual(anchored.map(s => s.id), [1]);
+    // News stays strict.
+    assert.deepEqual(selectAnswerSources('Latest AI news', [
+        { id: 1, url: 'https://a.example/sep', title: 'Sep news', date: '2026-09-01' }
+    ], { now: Date.parse('2026-12-31') }), []);
+});
+
+test('citations renumber contiguously in first-citation order', () => {
+    const out = renumberAnswerCitations(
+        'Beta first [7]. Alpha next [3, 7]. Year [2026] stays.',
+        [{ id: 3, url: 'https://a.example' }, { id: 7, url: 'https://b.example' }, { id: 9, url: 'https://c.example' }],
+        [{ sourceId: 3, value: 'alpha' }, { sourceId: 7, value: 'beta' }]
+    );
+    assert.equal(out.content, 'Beta first [1]. Alpha next [2, 1]. Year [2026] stays.');
+    assert.deepEqual(out.sources.map(s => [s.id, s.url]),
+        [[1, 'https://b.example'], [2, 'https://a.example'], [3, 'https://c.example']]);
+    assert.deepEqual(out.facts.map(f => f.sourceId), [2, 1]);
 });

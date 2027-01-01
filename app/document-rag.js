@@ -186,13 +186,26 @@ export function classifyDocumentQueryMode(query = '', options = {}) {
     return 'selective';
 }
 
-function tokenizeWords(text = '') {
+// Diacritic fold for comparison only (café == cafe, Łódź == lodz).
+// Only Latin combining marks are stripped: Indic vowel signs and other
+// script marks are part of the word and must survive.
+const LATIN_FOLD_MAP = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ŋ: 'n', ħ: 'h', ı: 'i' };
+export function foldForComparison(text = '') {
     return String(text || '')
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
-        .replace(/[^a-z0-9_.-]+/g, ' ')
+        .replace(/[ßæœøłđðþŋħı]/g, ch => LATIN_FOLD_MAP[ch] || ch);
+}
+
+function tokenizeWords(text = '') {
+    // Unicode letters/numbers/marks, not just a-z: a Tamil, Devanagari
+    // or accented name used to tokenise to nothing, so BM25 and fuzzy
+    // resolution could never see it.
+    return foldForComparison(text)
+        .replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, ' ')
         .trim()
         .split(/\s+/)
-        .filter(tok => tok.length > 1);
+        .filter(tok => [...tok].length > 1);
 }
 
 export function scoreSectionRelevance(query = '', chunk = {}, corpusStats = null) {
@@ -264,18 +277,22 @@ export function exactEntityPhrases(query = '') {
     const q = String(query || '');
     for (const m of q.matchAll(/["'“]([^"'”]{2,80})["'”]/g)) phrases.add(m[1].trim());
     // Capitalised name phrases anywhere in the question — exact-entity
-    // evidence must never be ranked away.
-    for (const m of q.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})\b/g)) {
+    // evidence must never be ranked away. Unicode case classes so
+    // accented/non-Latin capitalised names count too.
+    for (const m of q.matchAll(/(?<![\p{L}\p{M}])(\p{Lu}[\p{Ll}\p{M}]+(?:\s+\p{Lu}[\p{Ll}\p{M}]+){0,3})(?![\p{L}\p{M}])/gu)) {
         if (!/^(What|Who|When|Where|Why|How|Did|Does|The|This|That|Paper|Document)$/.test(m[1])) phrases.add(m[1]);
     }
     return [...phrases].filter(Boolean);
 }
 export function normalizeEntityToken(token = '') {
-    return String(token || '')
-        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase().replace(/['’]s$/, '').replace(/[^a-z0-9]/g, '');
+    return foldForComparison(token)
+        .replace(/['’]s$/, '').replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
-function editDistance(a, b, cap = 3) {
+function editDistance(aRaw, bRaw, cap = 3) {
+    // Code points, not UTF-16 units: astral/combining characters in
+    // non-Latin names must count as one character each.
+    const a = [...String(aRaw || '')];
+    const b = [...String(bRaw || '')];
     if (Math.abs(a.length - b.length) > cap) return cap + 1;
     let prev2 = null;
     let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -303,23 +320,27 @@ function phoneticFold(token = '') {
         .replace(/ph/g, 'f').replace(/v/g, 'w').replace(/z/g, 'j')
         .replace(/th/g, 't').replace(/dh/g, 'd').replace(/bh/g, 'b')
         .replace(/kh/g, 'k').replace(/gh/g, 'g').replace(/ch/g, 'c')
-        .replace(/sh/g, 's').replace(/([a-z])\1+/g, '$1');
+        .replace(/sh/g, 's').replace(/(\p{L})\1+/gu, '$1');
 }
-function fuzzyCandidateScore(queryToken, docToken) {
+function fuzzyCandidateScore(queryToken, docToken, docFold = null) {
     if (!queryToken || !docToken) return Infinity;
     if (queryToken === docToken) return 0;
-    const minLen = Math.min(queryToken.length, docToken.length);
+    const qLen = [...queryToken].length;
+    const dLen = [...docToken].length;
+    const minLen = Math.min(qLen, dLen);
     if (minLen < 4) return Infinity; // short names: exact only
-    if (phoneticFold(queryToken) === phoneticFold(docToken)) return 0.5;
+    const qFold = phoneticFold(queryToken);
+    const dFold = docFold ?? phoneticFold(docToken);
+    if (qFold === dFold) return 0.5;
     let best = Infinity;
-    if (minLen >= 5 && Math.abs(queryToken.length - docToken.length) <= 4
+    if (minLen >= 5 && Math.abs(qLen - dLen) <= 4
         && (queryToken.startsWith(docToken) || docToken.startsWith(queryToken))) {
-        best = 0.8 + Math.abs(queryToken.length - docToken.length) * 0.2;
+        best = 0.8 + Math.abs(qLen - dLen) * 0.2;
     }
     const cap = minLen >= 9 ? 2 : 1;
     const dist = editDistance(queryToken, docToken, cap);
     if (dist <= cap) best = Math.min(best, dist);
-    const foldDist = editDistance(phoneticFold(queryToken), phoneticFold(docToken), cap);
+    const foldDist = editDistance(qFold, dFold, cap);
     if (foldDist <= cap) best = Math.min(best, foldDist + 0.25);
     return best;
 }
@@ -334,31 +355,47 @@ export function resolveFuzzyEntities(query = '', chunks = []) {
     for (let i = 0; i + 1 < rawTerms.length; i++) joinedTerms.push(rawTerms[i] + rawTerms[i + 1]);
     // Name-like tokens in the document: capitalised / ALL-CAPS /
     // Mc-/O'-style words (names, places, organisations), diacritics
-    // folded. Fuzzy matching is anchored to these so a misspelt name
-    // resolves without every common word becoming an "entity".
+    // folded. Fuzzy matching is anchored to these first so a misspelt
+    // name resolves without every common word becoming an "entity".
+    // Second tier: lowercase / caseless-script tokens (a name written
+    // lowercase throughout, Tamil/Devanagari names have no case at
+    // all). That tier is consulted only when the capitalised tier
+    // finds nothing, and only for exact/phonetic matches or a single
+    // edit in a long token, so ordinary vocabulary stays out.
     const docNames = new Map();
+    const docLowerNames = new Map();
     for (const chunk of chunks) {
         const text = `${chunk.heading || ''} ${chunk.text || ''}`;
-        for (const m of text.matchAll(/[\p{L}][\p{L}'’-]*/gu)) {
+        for (const m of text.matchAll(/[\p{L}][\p{L}\p{M}'’-]*/gu)) {
             const word = m[0];
             const letters = word.replace(/[^\p{L}]/gu, '');
-            if (letters.length < 3) continue;
-            const isAllCaps = letters.length >= 3 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
+            if ([...letters].length < 3) continue;
+            const isAllCaps = [...letters].length >= 3 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
             const isCapitalised = /^\p{Lu}/u.test(word);
-            if (!isAllCaps && !isCapitalised) continue;
             const norm = normalizeEntityToken(word);
-            if (norm.length >= 3 && !QUERY_STOPWORDS.has(norm) && !docNames.has(norm)) {
-                const display = isAllCaps
-                    ? norm.charAt(0).toUpperCase() + norm.slice(1)
-                    : word.replace(/['’]s$/i, '');
-                docNames.set(norm, display);
+            if ([...norm].length < 3 || QUERY_STOPWORDS.has(norm)) continue;
+            if (isAllCaps || isCapitalised) {
+                if (!docNames.has(norm)) {
+                    const display = isAllCaps
+                        ? norm.charAt(0).toUpperCase() + norm.slice(1)
+                        : word.replace(/['’]s$/i, '');
+                    docNames.set(norm, { display, fold: phoneticFold(norm) });
+                }
+            } else if (!docLowerNames.has(norm)) {
+                docLowerNames.set(norm, {
+                    display: word.replace(/['’]s$/i, ''),
+                    fold: phoneticFold(norm),
+                    // Caseless scripts (Tamil, Devanagari, CJK…) carry
+                    // no capitalisation signal at all.
+                    caseless: letters === letters.toLowerCase() && letters === letters.toUpperCase()
+                });
             }
         }
     }
-    const resolveTerm = term => {
-        const scored = [...docNames.entries()]
-            .map(([norm, display]) => ({ norm, display, score: fuzzyCandidateScore(term, norm) }))
-            .filter(c => Number.isFinite(c.score))
+    const resolveAgainst = (term, candidates, accept) => {
+        const scored = [...candidates.entries()]
+            .map(([norm, entry]) => ({ norm, display: entry.display, caseless: entry.caseless === true, score: fuzzyCandidateScore(term, norm, entry.fold) }))
+            .filter(c => Number.isFinite(c.score) && accept(c))
             .sort((a, b) => a.score - b.score || a.norm.localeCompare(b.norm));
         if (!scored.length) return { matches: [], ambiguous: false };
         const best = scored[0];
@@ -368,6 +405,17 @@ export function resolveFuzzyEntities(query = '', chunks = []) {
         // one person when the spelling could be either.
         const near = scored.filter(c => c.score <= best.score + 0.45);
         return { matches: near, ambiguous: near.length > 1 };
+    };
+    const resolveTerm = term => {
+        const capitalised = resolveAgainst(term, docNames, () => true);
+        if (capitalised.matches.length) return capitalised;
+        // Exact Latin lowercase is ordinary vocabulary (BM25 already
+        // ranks it); the lowercase tier exists for a misspelt query
+        // against a lowercase-written name, and for exact names in
+        // caseless scripts where capitalisation cannot signal a name.
+        return resolveAgainst(term, docLowerNames,
+            c => (c.score === 0 && c.caseless)
+                || (c.score > 0 && (c.score <= 0.5 || (c.score <= 1 && [...term].length >= 7))));
     };
     let resolutions = joinedTerms.map(resolveTerm).filter(r => r.matches.length && r.matches[0].score <= 1);
     if (!resolutions.length) resolutions = queryTerms.map(resolveTerm);
@@ -387,11 +435,11 @@ export function resolveFuzzyEntities(query = '', chunks = []) {
 }
 export function chunkExactEntityScore(query = '', chunk = {}, resolution = null) {
     const text = `${chunk.label || ''} ${chunk.heading || ''} ${chunk.text || ''}`;
-    const lower = text.toLowerCase();
+    const lower = foldForComparison(text);
     let score = 0;
     for (const phrase of exactEntityPhrases(query)) {
-        if (lower.includes(phrase.toLowerCase())) score += 1000;
-        for (const part of phrase.split(/\s+/)) if (part.length > 2 && lower.includes(part.toLowerCase())) score += 120;
+        if (lower.includes(foldForComparison(phrase))) score += 1000;
+        for (const part of phrase.split(/\s+/)) if ([...part].length > 2 && lower.includes(foldForComparison(part))) score += 120;
     }
     if (resolution?.matchedTokens?.length) {
         const chunkTokens = new Set(tokenizeWords(text).map(normalizeEntityToken));

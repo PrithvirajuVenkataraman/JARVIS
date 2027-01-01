@@ -4,7 +4,7 @@ import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
+import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, recentWindowCutoff } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 export { isStrictSourceOnlyRequest };
@@ -176,16 +176,16 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     if ((!body.trim() || !list.length) && !wantsModelReleaseTable(message)) {
         return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
     }
-    const yearScope = recent ? explicitYearScope(message) : null;
-    const cutoff = recent ? latestWindowCutoff(message, list.map(s => searchPublicationTime(s)), now) : null;
+    const yearScope = recent ? explicitYearScope(message, now) : null;
+    const cutoff = recent ? recentWindowCutoff(message, list.map(s => searchPublicationTime(s, now)), now) : null;
     const freshIds = recent
         ? list.filter(s => { const t = searchPublicationTime(s); return t && t <= now
-            && (yearScope ? new Date(t).getUTCFullYear() === yearScope && (!cutoff || t >= cutoff) : now - t <= 60 * 86400000); })
+            && (yearScope ? new Date(t).getUTCFullYear() === yearScope && (!cutoff || t >= cutoff) : !cutoff || t >= cutoff); })
             .map(s => Number(s.id ?? s.sourceId))
         : null;
     if (wantsModelReleaseTable(message)) {
         const modelTable = buildModelReleaseTable(body, list, {
-            freshIds, yearScope, cutoff: cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
+            freshIds, yearScope, cutoff, now
         });
         const trimmedBody = body.trim();
         const isDraftRefusal = /^(?:I could not verify|No qualifying search results|I cannot verify|Based on the (?:provided |retrieved |available )?sources?(?:\s*\[\d+(?:,\s*\d+)*\])?,?\s+(?:there is no|no (?:information|evidence|data)))/i.test(trimmedBody)

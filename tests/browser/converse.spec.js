@@ -913,7 +913,9 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
 
     const serializedContext = JSON.stringify({ context: turn2.context || [], structured: turn2.structuredMessages || [] });
     expect(serializedContext).toMatch(/React hooks manage local component state/);
-    expect(serializedContext).toMatch(/Interrupted by user mid-reply/);
+    // Partial reply is kept for steering, but no interruption marker
+    // is recorded in history/context (it must never be shown).
+    expect(serializedContext).not.toMatch(/Interrupted by user/);
 
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();

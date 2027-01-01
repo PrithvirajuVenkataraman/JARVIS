@@ -226,8 +226,13 @@ export class WorkspaceIndexedDB {
         if (!db || !db.objectStoreNames.contains(this.sessionsStore)) return false;
         return new Promise((resolve) => {
             try {
-                const tx = db.transaction(this.sessionsStore, 'readwrite');
+                const stores = db.objectStoreNames.contains(this.kvStore)
+                    ? [this.sessionsStore, this.kvStore] : [this.sessionsStore];
+                const tx = db.transaction(stores, 'readwrite');
                 tx.objectStore(this.sessionsStore).clear();
+                // Tombstones belong to the cleared chats; leaving them
+                // behind keeps deleted-id state after Remove Data.
+                if (stores.length > 1) tx.objectStore(this.kvStore).delete('session_tombstones');
                 tx.oncomplete = () => resolve(true);
                 tx.onerror = () => resolve(false);
             } catch (_) {
@@ -336,10 +341,14 @@ export function cloneDurableSession(session) {
         id: String(session.id || ''),
         title: String(session.title || 'New chat').slice(0, 120),
         messages: (Array.isArray(session.messages) ? session.messages : []).map(item => ({
+            ...(item?.id ? { id: String(item.id).slice(0, 160) } : {}),
             role: item?.role === 'assistant' ? 'assistant' : 'user',
             text: String(item?.text || ''),
             timestamp: String(item?.timestamp || ''),
             turnId: String(item?.turnId || ''),
+            ...(item?.modelUsed ? { modelUsed: String(item.modelUsed).slice(0, 120) } : {}),
+            ...(item?.provider ? { provider: String(item.provider).slice(0, 60) } : {}),
+            ...(item?.thought ? { thought: String(item.thought).slice(0, 6000) } : {}),
             ...(item?.qualityId ? { qualityId: item.qualityId, quality: item.quality } : {}),
             answerStatus: item?.answerStatus || '',
             ...(item?.completionStatus ? { completionStatus: item.completionStatus } : {}),

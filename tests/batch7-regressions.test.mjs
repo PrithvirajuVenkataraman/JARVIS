@@ -215,7 +215,7 @@ test('31: BYOK Groq fallback order is consistent across paths', () => {
         assert.deepEqual(groqApiKeys('byok-key'), ['byok-key', 'platform-one', 'platform-two']);
         assert.deepEqual(groqApiKeys('platform-one'), ['platform-one', 'platform-two']);
         const routerKeys = resolveRouterProviders({ customGroqKey: 'byok-key' })
-            .filter(p => p.name === 'groq').map(p => p.key);
+            .filter(p => p.name === 'groq' && p.model === 'openai/gpt-oss-20b').map(p => p.key);
         assert.deepEqual(routerKeys, ['byok-key', 'platform-one', 'platform-two']);
         const researchKeys = researchModelProviders({ customGroqKey: 'byok-key' })
             .filter(p => p.name === 'groq').map(p => p.key);

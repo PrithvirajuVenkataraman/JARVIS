@@ -181,7 +181,23 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
             }
         }
     }
-    const items = [...rows.values()].sort((a, b) => (dateRange(b.date)?.start || 0) - (dateRange(a.date)?.start || 0)).slice(0, 10);
+    // Newest per company: an older (or undated) model from a company
+    // with a newer dated model is superseded, not a second row.
+    // Conflicting-date rows stay, since no winner is established.
+    const byCompany = new Map();
+    for (const row of rows.values()) {
+        const key = clean(row.company).toLowerCase();
+        const group = byCompany.get(key) || [];
+        group.push(row);
+        byCompany.set(key, group);
+    }
+    const newestPerCompany = [...byCompany.values()].flatMap(group => {
+        const dated = group.filter(row => dateRange(row.date));
+        if (!dated.length) return [group.sort((a, b) => score(b) - score(a))[0]];
+        const newestStart = Math.max(...dated.map(row => dateRange(row.date).start));
+        return dated.filter(row => dateRange(row.date).start === newestStart || row.conflictIds);
+    });
+    const items = newestPerCompany.sort((a, b) => (dateRange(b.date)?.start || 0) - (dateRange(a.date)?.start || 0)).slice(0, 10);
     if (!items.length) return { text: 'I could not verify a model release with the company and model name together in the qualifying sources. I will not invent release dates or model names.', count: 0 };
     const lines = ['| Company | Model | Focus | Release |', '|---|---|---|---|'];
     for (const row of items) {

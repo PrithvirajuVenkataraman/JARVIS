@@ -855,21 +855,56 @@ function ratingCandidates(text) {
     return candidates;
 }
 
+// Discriminating locality tokens for one branch of a same-named set:
+// address tokens (suburb/street/city) this place has that its same-name
+// siblings do not. A rating for a chain name with two branches in
+// the pool belongs to a branch only when the source segment names
+// that branch's locality; otherwise it is ambiguous and attaches to
+// neither, instead of copying one branch's rating onto both.
+function discriminatingLocalityTokens(place, siblings) {
+    const nameTokens = new Set(placeNameTokens(place.name || ''));
+    const siblingTokens = new Set(siblings.flatMap(sib => placeNameTokens(sib.address || '')));
+    return placeNameTokens(place.address || '')
+        .filter(tok => tok.length >= 4 && !/\d/.test(tok)
+            && !GENERIC_PLACE_TOKENS.has(tok) && !nameTokens.has(tok)
+            && !siblingTokens.has(tok));
+}
+
 export function attachRatingEvidence(places, sources) {
     const list = Array.isArray(sources) ? sources : [];
     const placeList = Array.isArray(places) ? places : [];
+    // Cache name occurrences per source+name: the pool is wider now,
+    // and recomputing every other place's occurrences for every place
+    // was quadratic in pool size.
+    const occurrenceCache = new Map();
+    const occurrencesFor = (sourceIndex, text, name) => {
+        const key = `${sourceIndex}|${normalizePlaceNameKey(name || '')}`;
+        if (!occurrenceCache.has(key)) occurrenceCache.set(key, nameOccurrences(text, name || ''));
+        return occurrenceCache.get(key);
+    };
     for (const place of placeList) {
         if (Number(place.rating) > 0) continue; // keep verified rating
         const nameKey = normalizePlaceNameKey(place.name || '');
         if (!nameKey) continue;
-        for (const source of list) {
+        // Same-name entries at the same spot are duplicates of one
+        // place (node vs way), not branches: they need no locality.
+        const sameNameSiblings = placeList.filter(other => other !== place
+            && normalizePlaceNameKey(other.name || '') === nameKey
+            && !(Number.isFinite(place.latitude) && Number.isFinite(place.longitude)
+                && Number.isFinite(other.latitude) && Number.isFinite(other.longitude)
+                && haversineMeters(place.latitude, place.longitude, other.latitude, other.longitude) < 150));
+        const localityTokens = sameNameSiblings.length
+            ? discriminatingLocalityTokens(place, sameNameSiblings) : null;
+        if (sameNameSiblings.length && !localityTokens.length) continue;
+        for (let sourceIndex = 0; sourceIndex < list.length; sourceIndex++) {
+            const source = list[sourceIndex];
             const text = `${source?.title || ''} ${source?.description || source?.snippet || source?.extract || ''}`;
             const otherOccurrences = placeList
                 .filter(other => other !== place && normalizePlaceNameKey(other.name || '') !== nameKey)
-                .flatMap(other => nameOccurrences(text, other.name || ''));
+                .flatMap(other => occurrencesFor(sourceIndex, text, other.name || ''));
             // Ambiguity guard: a fuzzy occurrence that equally matches
             // another listed place cannot carry this place's rating.
-            const occurrences = nameOccurrences(text, place.name || '')
+            const occurrences = occurrencesFor(sourceIndex, text, place.name || '')
                 .filter(occ => !occ.fuzzy || !otherOccurrences.some(other =>
                     other.start === occ.start && other.end === occ.end));
             if (!occurrences.length) continue;
@@ -896,6 +931,20 @@ export function attachRatingEvidence(places, sources) {
                     const gapStart = Math.min(occurrence.end, candidate.end);
                     const gapEnd = Math.max(occurrence.start, candidate.start);
                     if (otherOccurrences.some(other => other.start >= gapStart && other.start < gapEnd)) continue;
+                    if (localityTokens) {
+                        // Same-name branch: the bounded segment around
+                        // name+rating must name THIS branch's locality.
+                        const segStart = Math.max(0, Math.min(occurrence.start, candidate.start) - 80);
+                        const segEnd = Math.min(text.length, Math.max(occurrence.end, candidate.end) + 80);
+                        let segment = text.slice(segStart, segEnd);
+                        const relStart = Math.min(occurrence.start, candidate.start) - segStart;
+                        const relEnd = Math.max(occurrence.end, candidate.end) - segStart;
+                        const beforeBoundary = Math.max(...[...segment.slice(0, relStart).matchAll(/[.!?;\n\r•]/g)].map(m => m.index + 1), 0);
+                        const afterMatch = segment.slice(relEnd).search(/[.!?;\n\r•]/);
+                        segment = segment.slice(beforeBoundary, afterMatch >= 0 ? relEnd + afterMatch : undefined);
+                        const segmentTokens = new Set(placeNameTokens(segment));
+                        if (!localityTokens.some(tok => segmentTokens.has(tok))) continue;
+                    }
                     if (!best || distance < best.distance) best = { candidate, occurrence, distance };
                 }
             }
@@ -1259,7 +1308,13 @@ export async function fetchNearbyPlaces({
             }
         }
         const value = {
-            places: rankPlaces(places, request).slice(0, 24),
+            // Pre-rating pool: ratings attach AFTER this slice, so a
+            // narrow pool silently excluded the highest-rated place
+            // whenever 24 nearer/unrated places outranked it before
+            // ratings existed. 60 keeps attach cost bounded (source
+            // occurrences are cached per name) while covering the
+            // realistic rated set.
+            places: rankPlaces(places, request).slice(0, 60),
             radiusMeters,
             widened,
             status: places.length ? 'ok' : 'empty',
@@ -1896,7 +1951,7 @@ export async function resolvePlacesTurn({
             placeRequest: request,
             // Keep up to 12 ranked places for follow-up refinements
             // even though only 6 are shown (ratings were attached over
-            // the wider 24-place ranked set before this slice).
+            // the wider 60-place ranked set before this slice).
             places: rankedAll.slice(0, 12),
             areaLabel: stripCoordinateText(resolvedAreaLabel, 160),
             origin: {

@@ -33,7 +33,7 @@ import { isSemanticLocalCurrentRoute, localCurrentRequestOf, resolveLocalCurrent
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl, fetchPublicPage } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestDeadline, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates, noteCacheMetadata } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestDeadline, currentRequestCompletion, allowGenerationAttempts, generationAttemptsRemaining, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates, noteCacheMetadata } from './_lib/request-lifecycle.js';
 import { answerInferenceMode, responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
@@ -1865,7 +1865,10 @@ async function handler(req, res) {
                     }
                     return res.status(200).json(fallbackWorkResult);
                 }
-                const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required',
+                const payload = { ...result, requestId,
+                    completionStatus: result.completionStatus || (['complete', 'partial', 'unavailable', 'clarification'].includes(result.answerStatus) ? result.answerStatus : 'unavailable'),
+                    retryable: result.retryable === true,
+                    routing: { strategy: 'evidence_first', reason: 'factual_evidence_required',
                     routerSource: llmRoute?.source || '', routerIntent: llmRoute?.intent || '',
                     routerVertical: llmRoute?.verticalHint || '', routerCategories: llmRoute?.integration?.categories || [],
                     routerLocationDependent: llmRoute?.locationDependent === true,
@@ -1887,12 +1890,12 @@ async function handler(req, res) {
                 creditQuery: explicitLyricist ? sanitizedMessage : `${sanitizedMessage} song credits and lyricist`
             }) : null;
             if (verifySong && explicitLyricist) return await verifySong();
-            const routerAuditIntent = /audit|fact[- ]?check|claim.*verif|verif.*claim/i.test([llmRoute?.intent, ...(llmRoute?.intents || [])].join(' '));
+            // Semantic router only: auditRequest (with claim text, or the
+            // router's structured evidence.claim) is the sole authority.
+            // Router intent labels and user wording are never keyword-matched.
             const auditClaim = (llmRoute?.auditRequest?.isAuditRequest && llmRoute.auditRequest.confidence >= 0.6)
-                ? String(llmRoute.auditRequest.claimText || '').trim()
-                : routerAuditIntent
-                    ? String(sanitizedMessage.split(/:\s*|\n\s*\n/).slice(1).join(' ').trim() || llmRoute?.evidence?.claim || '').trim()
-                    : '';
+                ? String(llmRoute.auditRequest.claimText || llmRoute?.evidence?.claim || '').trim()
+                : '';
             if (auditClaim && preferences.webMode !== 'off' && !isAttachmentGrounding && !hasAttachmentContent) {
                 const evidence = await factualAnswer(auditClaim, {
                     context, preferences: { ...preferences, webMode: 'force', isWebForced: true },
@@ -2430,7 +2433,7 @@ async function handler(req, res) {
                 failover: Boolean(selectedPass.selfHealing?.recovered),
                 verified: false,
                 verificationScope: 'none',
-                provenance: isAttachmentGrounding ? 'supplied_material' : 'model_knowledge',
+                provenance: isAttachmentGrounding ? 'supplied_material' : (liveRag.ragText && liveRag.sources?.length ? 'web_grounded' : 'model_knowledge'),
                 upstreamAttempts: selectedPass.upstreamAttempts, quotaDisclosure: selectedPass.quotaDisclosure || undefined,
                 completionStatus: respondingPass.completionStatus || 'complete',
                 finishReason: respondingPass.finishReason,
@@ -3375,7 +3378,7 @@ async function handler(req, res) {
                             ? 'I checked live web sources for this, and the retrieved links are shown below, but I could not synthesize a verified answer right now. Please try again in a moment.'
                             : 'I tried checking live web sources for this, but could not retrieve verifiable results right now. Please try again in a moment.';
                         streamedText = finalText;
-                        autoEscalatedFactual = { ...(factualResult || {}), answerStatus: 'unavailable', retryable: true, failureCode: 'research_unavailable' };
+                        autoEscalatedFactual = { ...(factualResult || {}), answerStatus: 'unavailable', retryable: factualResult?.retryable === true, failureCode: 'research_unavailable' };
                         if (Array.isArray(factualResult?.sources) && factualResult.sources.length > 0) {
                             liveRag = { sources: factualResult.sources, ragText: 'verified' };
                             writeSse(res, 'sources', { sources: factualResult.sources });
@@ -3455,7 +3458,7 @@ async function handler(req, res) {
                 answerStatus: autoEscalatedFactual?.answerStatus || undefined,
                 retryable: autoEscalatedFactual?.retryable === true ? true : undefined,
                 failureCode: autoEscalatedFactual?.failureCode || undefined,
-                provenance: autoEscalatedFactual ? (autoEscalatedFactual.provenance || 'web_grounded') : (streamImages?.length ? 'supplied_material' : 'model_knowledge'),
+                provenance: autoEscalatedFactual ? (autoEscalatedFactual.provenance || 'web_grounded') : (streamImages?.length ? 'supplied_material' : (liveRag.ragText && liveRag.sources?.length ? 'web_grounded' : 'model_knowledge')),
                 modelUsed: autoEscalatedFactual?.modelUsed || streamResult.modelUsed,
                 upstreamAttempts: streamResult.upstreamAttempts, quotaDisclosure: streamResult.quotaDisclosure || undefined,
                 routing: {
@@ -4040,9 +4043,12 @@ async function handler(req, res) {
     // models/providers, so "AI service unavailable" means the chain was
     // actually exhausted, not that the first two models were busy.
     function modelRecoveryWorthTrying(failures = [], { hasImages = false, userSelectedModel = null } = {}) {
-        // Explicit model choice and vision keep their bounded primary
-        // fallback; the full sweep is for Automatic text turns.
-        if (hasImages || userSelectedModel) return false;
+        // Voice turns sweep like text. Image turns keep their bounded
+        // vision fallback here (client recovery retries the turn), and
+        // an explicit model choice keeps its bounded fallback.
+        // 'auto' is Automatic, not a choice.
+        if (hasImages) return false;
+        if (userSelectedModel && userSelectedModel !== 'auto') return false;
         if (!failures.length) return true;
         const deadline = currentRequestDeadline();
         if (Number.isFinite(deadline) && deadline - Date.now() < 2500) return false;
@@ -4399,18 +4405,31 @@ async function handler(req, res) {
         }
 
         if (modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
-            providerLimits.gemini = hasGemini ? 12 : 0;
-            providerLimits.groq = hasGroq ? 12 : 0;
-            attemptsRemaining = Math.max(attemptsRemaining, 8);
             allowGenerationAttempts(8);
-            for (const fn of providerFns) {
-                const recovered = await fn();
-                if (recovered && recovered.ok && recovered.parsedResponse?.response && recovered.parsedResponse.response !== 'I could not generate a response this time. Please try again.') {
-                    recovered.upstreamAttempts = upstreamAttemptSummary(failures);
-                    recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
-                    recovered.failover = true;
-                    return recovered;
+            // Reserve against the real global budget (primary attempts
+            // already spent), then interleave providers one attempt at
+            // a time so the first provider cannot burn the whole sweep
+            // before the other is tried. Deadline is rechecked per round.
+            attemptsRemaining = Math.min(Math.max(attemptsRemaining, 8), generationAttemptsRemaining());
+            const sweepProviders = providerOrder.order.filter(provider => provider === 'gemini' ? hasGemini : hasGroq);
+            while (attemptsRemaining > 0 && sweepProviders.length
+                && modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
+                let progressed = false;
+                for (const provider of sweepProviders) {
+                    if (attemptsRemaining <= 0) break;
+                    if (!modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) break;
+                    const before = providerCalls[provider];
+                    providerLimits[provider] = before + 1;
+                    const recovered = await (provider === 'gemini' ? tryRunGemini : tryRunGroq)();
+                    if (providerCalls[provider] > before) progressed = true;
+                    if (recovered && recovered.ok && recovered.parsedResponse?.response && recovered.parsedResponse.response !== 'I could not generate a response this time. Please try again.') {
+                        recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                        recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
+                        recovered.failover = true;
+                        return recovered;
+                    }
                 }
+                if (!progressed) break;
             }
         }
 
@@ -4737,18 +4756,26 @@ async function handler(req, res) {
         }
 
         if (!options.continuationOf && modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
-            streamProviderLimits.gemini = hasGemini ? 12 : 0;
-            streamProviderLimits.groq = hasGroq ? 12 : 0;
-            attemptsRemaining = Math.max(attemptsRemaining, 8);
             allowGenerationAttempts(8);
-            for (const fn of streamFns) {
-                const recovered = await fn();
-                if (recovered) {
-                    recovered.upstreamAttempts = upstreamAttemptSummary(failures);
-                    recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
-                    recovered.failover = true;
-                    return recovered;
+            attemptsRemaining = Math.min(Math.max(attemptsRemaining, 8), generationAttemptsRemaining());
+            const sweepProviders = providerOrder.order.filter(provider => provider === 'gemini' ? hasGemini : hasGroq);
+            const triedBefore = () => triedGroqStreamModels.size + triedGeminiStreamModels.size;
+            while (attemptsRemaining > 0 && sweepProviders.length
+                && modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
+                const roundStart = triedBefore();
+                for (const provider of sweepProviders) {
+                    if (attemptsRemaining <= 0) break;
+                    if (!modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) break;
+                    streamProviderLimits[provider] = 1;
+                    const recovered = await (provider === 'gemini' ? tryStreamGemini : tryStreamGroq)();
+                    if (recovered) {
+                        recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                        recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
+                        recovered.failover = true;
+                        return recovered;
+                    }
                 }
+                if (triedBefore() === roundStart) break;
             }
         }
 
@@ -5700,7 +5727,8 @@ async function handler(req, res) {
                 const label = normalizeGeminiMediaMimeType(validImages[idx]?.mimeType, validImages[idx]?.base64) === 'application/pdf'
                     ? `[PDF ${idx + 1} Extracted Content]`
                     : `[Image ${idx + 1} Extracted Text]`;
-                blocks.push(`${label}\n${summaryLine}${rawText.slice(0, 12000)}`);
+                const partialNote = res.value.partial ? '\n[Note: OCR reached its output limit; this extraction may be incomplete.]' : '';
+                blocks.push(`${label}\n${summaryLine}${rawText.slice(0, 12000)}${partialNote}`);
             });
             if (!blocks.length) return '';
             return { visionModels, text: [

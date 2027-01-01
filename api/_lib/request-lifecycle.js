@@ -106,6 +106,22 @@ export function allowGenerationAttempts(limit = 2) {
     }
 }
 
+export function allowRouterAttempts(limit = 2) {
+    const scope = requestScope.getStore();
+    if (!scope?.budget) return;
+    const requested = Number(limit);
+    if (Number.isFinite(requested) && requested > 0) {
+        scope.budget.maxRouterAttempts = Math.max(scope.budget.maxRouterAttempts || 2, Math.min(6, Math.floor(requested)));
+    }
+}
+
+export function generationAttemptsRemaining() {
+    const scope = requestScope.getStore();
+    if (!scope?.budget) return Infinity;
+    const limit = Math.min(scope.budget.maxGenerationAttempts || 2, scope.budget.answerContinuationLimit || Infinity);
+    return Math.max(0, limit - (scope.budget.generationAttempts || 0));
+}
+
 export function allowAnswerContinuation() {
     const scope = requestScope.getStore();
     if (!scope?.budget || scope.signal.aborted || scope.remainingMs() < 8000 || (scope.budget.answerContinuations || 0) >= 2 ||
@@ -127,7 +143,7 @@ function scopedFetch(input, init, router) {
         beforeDispatch() {
             if (!scope?.budget) return;
             const counter = router ? 'routerAttempts' : 'generationAttempts';
-            const limit = router ? 2 : Math.min(scope.budget.maxGenerationAttempts || 2, scope.budget.answerContinuationLimit || Infinity);
+            const limit = router ? (scope.budget.maxRouterAttempts || 2) : Math.min(scope.budget.maxGenerationAttempts || 2, scope.budget.answerContinuationLimit || Infinity);
             if ((scope.budget[counter] || 0) >= limit) throw Object.assign(new Error('The request exhausted its model-attempt budget.'), { code: router ? 'router_budget_exhausted' : 'attempt_budget_exhausted' });
             scope.budget[counter] = (scope.budget[counter] || 0) + 1;
             if ((init.jarvisBudget?.purpose || (router ? 'router' : scope.profile?.purpose) || 'answer') === 'answer') scope.completion = null;

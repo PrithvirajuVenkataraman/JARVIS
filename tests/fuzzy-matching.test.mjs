@@ -100,3 +100,32 @@ test('fuzzy audit: intent typo dictionary distance is not inflated', () => {
     assert.match(runtime, /const cost = b\[i - 1\] === a\[j - 1\]/);
     assert.match(runtime, /if \(tied\) return token;/);
 });
+
+test('bughunt H4: unicode and lowercase-written names resolve fuzzily', () => {
+    const doc = [{ text: 'prithviraju venkataraman helped. Łukasz Żółwik authored. methodology section. தமிழ் செல்வன் wrote.' }];
+    // Name written lowercase throughout + aspirated transcription error.
+    assert.deepEqual(resolveFuzzyEntities('What did Pritviraju do?', doc).matchedNames, ['prithviraju']);
+    // Diacritics folded both ways (ł/ż/ó have no NFKD decomposition).
+    assert.deepEqual(resolveFuzzyEntities('What did Lukasz Zolwik do?', doc).matchedNames, ['Łukasz', 'Żółwik']);
+    // Caseless script: exact name still anchors mandatory evidence.
+    assert.ok(resolveFuzzyEntities('தமிழ் என்ன செய்தார்?', doc).matchedNames.includes('தமிழ்'));
+    // Ordinary lowercase vocabulary is not promoted to an entity.
+    assert.deepEqual(resolveFuzzyEntities('Explain methodology', doc).matchedNames, []);
+});
+
+test('bughunt M8: same-name branch rating needs locality evidence', () => {
+    const src = title => [{ title, snippet: '', url: 'https://reviews.example.com/x', domain: 'reviews.example.com' }];
+    const ambiguous = [
+        { name: 'Meghana Foods', address: 'Indiranagar, Bengaluru' },
+        { name: 'Meghana Foods', address: 'Koramangala, Bengaluru' }
+    ];
+    attachRatingEvidence(ambiguous, src('Meghana Foods rated 4.6/5'));
+    assert.deepEqual(ambiguous.map(p => p.rating), [undefined, undefined],
+        'one branch rating is not copied onto both branches');
+    const localised = [
+        { name: 'Meghana Foods', address: 'Indiranagar, Bengaluru' },
+        { name: 'Meghana Foods', address: 'Koramangala, Bengaluru' }
+    ];
+    attachRatingEvidence(localised, src('Meghana Foods, Koramangala rated 4.6/5 by diners'));
+    assert.deepEqual(localised.map(p => p.rating), [undefined, 4.6]);
+});

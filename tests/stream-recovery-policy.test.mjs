@@ -35,16 +35,25 @@ test('service_error stream failures are recoverable, quota and policy are not', 
     assert.equal(shouldRecoverEmptyStream({ code: 'rate_limited', status: 429 }), false);
 });
 
-test('completed unavailable live-search payloads earn one automatic recovery', () => {
+test('only structured retryable transient payloads earn one automatic recovery', () => {
     assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', retryable: true,
         response: 'I found 3 sources, but the answer service is temporarily unavailable. Please retry in a moment.',
         sources: [{ id: 1 }] }), true);
-    assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', provenance: 'synthesis_fallback',
+    assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', provenance: 'synthesis_fallback', retryable: true,
         response: 'Please try again in a moment.' }), true);
-    assert.equal(isRetryableTerminalPayload({ intent: 'service_error', code: 'service_error',
+    assert.equal(isRetryableTerminalPayload({ intent: 'service_error', code: 'service_error', retryable: true,
+        answerStatus: 'unavailable',
         response: 'The AI service hit a recoverable server error. Please try again in a moment.' }), true);
-    assert.equal(isRetryableTerminalPayload({ completionStatus: 'unavailable',
-        response: 'The AI service is temporarily unavailable. Please retry your message shortly.' }), true);
+    // Honest evidence / wording alone never earns a second generation.
+    for (const payload of [
+        { answerStatus: 'unavailable', provenance: 'synthesis_fallback', response: 'Please try again in a moment.' },
+        { answerStatus: 'unavailable', provenance: 'no_sources', response: 'No qualifying sources answered this.' },
+        { answerStatus: 'unavailable', response: 'I could not verify this from the available evidence.' },
+        { intent: 'service_error', code: 'service_error', response: 'Please try again in a moment.' },
+        { completionStatus: 'unavailable', response: 'The AI service is temporarily unavailable. Please retry shortly.' },
+        { answerStatus: 'unavailable', retryable: true, provenance: 'no_sources', response: 'No sources.' },
+        { answerStatus: 'complete', retryable: true, response: 'Done.' }
+    ]) assert.equal(isRetryableTerminalPayload(payload), false, JSON.stringify(payload));
 });
 
 test('quota, policy, clarification, location and web-off payloads stay terminal', () => {
@@ -72,6 +81,12 @@ test('a second please-retry payload is never a usable recovery', () => {
         sources: [{ id: 1 }] }), true);
     assert.equal(isUsableRecoveryPayload({ answerStatus: 'partial', response: 'Recovered sourced answer. [1]' },
         { requireComplete: true }), false);
-    assert.equal(isUsableRecoveryPayload({ response: 'Recovered complete answer.' }, { requireComplete: true }), true);
+    // Statusless recovery is rejected; explicit status is required.
+    assert.equal(isUsableRecoveryPayload({ response: 'Recovered complete answer.' }, { requireComplete: true }), false);
+    assert.equal(isUsableRecoveryPayload({ response: 'Recovered complete answer.' }), false);
+    assert.equal(isUsableRecoveryPayload({ response: 'Recovered complete answer.', completionStatus: 'complete' },
+        { requireComplete: true }), true);
+    assert.equal(isUsableRecoveryPayload({ response: 'Recovered answer.', answerStatus: 'complete' },
+        { requireComplete: true }), true);
     assert.equal(isUsableRecoveryPayload({ response: '   ' }), false);
 });

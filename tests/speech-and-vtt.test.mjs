@@ -2546,3 +2546,18 @@ test('batch6: composer ArrowUp history browsing preserves the current draft', ()
     assert.doesNotMatch(legacy, /inputHistoryIndex = -1;\s*input\.value = '';\s*toggleSendButton\(\);\s*return;/,
         'ArrowDown past the newest entry restores the draft instead of clearing it');
 });
+
+test('bughunt H3/M9/M10: corrected speech resets, failed segment disclosed, no Interrupted history', () => {
+    const legacy = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    // Correction event resets queued speech and feeds corrected text.
+    assert.match(legacy, /event\.event === 'correction'[\s\S]*?startStreamingConverseSpeech\(activeTurnId\);\s*feedStreamingConverseDelta\(event\.data\.text, activeTurnId\)/);
+    // spokenSummary / corrected final replaces streamed speech.
+    assert.match(legacy, /replaceStreamed: replacesStreamed/);
+    assert.match(legacy, /options\?\.replaceStreamed[\s\S]*?startStreamingConverseSpeech\(turnId\);\s*feedStreamingConverseDelta\(answer, turnId\)/);
+    // No interruption marker is recorded into history/context.
+    assert.doesNotMatch(legacy, /\[Interrupted by user mid-reply\]`/);
+    assert.match(legacy, /saveToHistory\(turn\.rawPrompt, partialReply,/);
+    const converse = fs.readFileSync(new URL('../app/converse-controller.js', import.meta.url), 'utf8');
+    assert.match(converse, /segment_failed_disclosed/);
+    assert.match(converse, /Part of that could not be transcribed\. Your other words are kept/);
+});

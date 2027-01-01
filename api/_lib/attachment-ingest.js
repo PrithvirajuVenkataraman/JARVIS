@@ -352,13 +352,70 @@ export async function ingestAttachmentPayload(payload = {}) {
             error: geminiPdf?.error || ''
         });
         if (geminiUseful) {
-            const capNote = ocrCapped
-                ? `\n\n[Note: Document has ${docTotalPages} pages; OCR is capped at the first ${PDF_OCR_PAGE_LIMIT} pages per document.]`
-                : '';
+            let ocrText = geminiPdf.text.trim();
+            let ocrTruncated = geminiPdf.truncated === true;
+            const pageCap = docTotalPages > 0 ? Math.min(docTotalPages, PDF_OCR_PAGE_LIMIT) : PDF_OCR_PAGE_LIMIT;
+            // Page-batch continuation: a MAX_TOKENS cutoff mid-document
+            // re-OCRs only the remaining pages (redoing the cutoff page,
+            // which may be incomplete) instead of silently dropping
+            // them. Bounded batches inside the ingest deadline; the
+            // Files API path continues inside its own upload instead.
+            for (let batch = 0; ocrTruncated && batch < 3
+                && buffer.byteLength <= GEMINI_INLINE_MAX_BYTES
+                && ingestDeadlineAt - Date.now() > 8000; batch++) {
+                const covered = [...ocrPageBlocks(ocrText).keys()];
+                if (!covered.length) break;
+                const startPage = Math.max(...covered);
+                if (startPage >= pageCap) break;
+                const endPage = Math.min(pageCap, startPage + 9);
+                const continuation = await extractDocumentWithGemini({
+                    mimeType: 'application/pdf',
+                    base64: ensureBase64(),
+                    filename,
+                    prompt: [
+                        `Transcribe ONLY pages ${startPage} through ${endPage} of "${filename}"${docTotalPages ? ` (the document has ${docTotalPages} pages)` : ''}.`,
+                        'Include every heading, paragraph, bullet point, table (Markdown), and all text inside embedded images or scanned pages in that range.',
+                        `Preserve exact page order with "--- Page N ---" markers, starting at Page ${startPage}. Do not include any page outside ${startPage}-${endPage}.`
+                    ].join(' '),
+                    timeoutMs: Math.max(8000, ingestDeadlineAt - Date.now()),
+                    customKeys: payload.customKeys
+                }).catch(error => ({ ok: false, text: '', error: String(error?.message || error) }));
+                attempts.push({
+                    stage: 'pdf_gemini_continuation',
+                    ok: Boolean(continuation?.ok && continuation.text),
+                    method: 'gemini_pdf_api',
+                    pages: `${startPage}-${endPage}`,
+                    error: continuation?.error || ''
+                });
+                if (!continuation?.ok || !continuation.text) break;
+                const beforeMax = Math.max(...ocrPageBlocks(ocrText).keys(), 0);
+                const merged = mergeOcrWithTextLayer(ocrText, continuation.text, docTotalPages);
+                // Continuation blocks replace same-numbered OCR pages
+                // (the cutoff page was incomplete); mergeOcrWithTextLayer
+                // only fills missing pages, so apply replacements first.
+                const blocks = ocrPageBlocks(ocrText);
+                for (const [page, body] of ocrPageBlocks(continuation.text)) blocks.set(page, body);
+                ocrText = [...blocks.keys()].sort((a, b) => a - b)
+                    .map(page => `--- Page ${page} ---\n${blocks.get(page)}`).join('\n\n');
+                void merged;
+                ocrTruncated = continuation.truncated === true;
+                const afterMax = Math.max(...ocrPageBlocks(ocrText).keys(), 0);
+                if (afterMax <= beforeMax && ocrTruncated) break; // no progress
+            }
+            // Fill any page OCR still missed from the selectable text
+            // layer; disclose whatever remains missing.
+            const merged = mergeOcrWithTextLayer(ocrText, localPdfExtract?.text || '', docTotalPages);
+            const stillPartial = ocrCapped || ocrTruncated || merged.missingPages.length > 0;
+            const notes = [];
+            if (ocrCapped) notes.push(`Document has ${docTotalPages} pages; OCR is capped at the first ${PDF_OCR_PAGE_LIMIT} pages per document.`);
+            if (merged.filledPages.length) notes.push(`Pages ${merged.filledPages.join(', ')} were filled from the PDF's selectable text layer because OCR did not cover them.`);
+            if (merged.missingPages.length) notes.push(`OCR could not cover page(s) ${merged.missingPages.join(', ')}; answers about those pages may be incomplete.`);
+            else if (ocrTruncated) notes.push('OCR reached its output limit before finishing; the transcription above may be incomplete.');
+            const capNote = notes.length ? `\n\n[Note: ${notes.join(' ')}]` : '';
             return buildResult({
                 ok: true,
-                partial: ocrCapped,
-                text: clipText(`${geminiPdf.text.trim()}${capNote}`),
+                partial: stillPartial,
+                text: clipText(`${merged.text}${capNote}`),
                 pageCount: docTotalPages || undefined,
                 method: geminiPdf?.method === 'gemini_files_api' ? 'gemini_files_api' : 'gemini_pdf_api',
                 provider: 'gemini',
@@ -493,7 +550,10 @@ export async function ingestAttachmentPayload(payload = {}) {
         if (visionText) {
             return buildResult({
                 ok: true,
-                text: clipText(visionText),
+                partial: vision.partial === true,
+                text: clipText(vision.partial === true
+                    ? `${visionText}\n\n[Note: OCR reached its output limit; this transcription may be incomplete.]`
+                    : visionText),
                 method: vision.method || 'vision_ocr',
                 provider: vision.provider || 'vision',
                 filename,
@@ -519,6 +579,64 @@ export async function ingestAttachmentPayload(payload = {}) {
         message,
         attempts
     });
+}
+
+// --- OCR page-batch merge (MAX_TOKENS partials) ---
+// A truncated OCR pass used to be returned as the complete document:
+// later pages silently vanished and the selectable text layer, which
+// often covers exactly those pages, was discarded. Page-marked OCR is
+// now merged page by page: continuation batches re-OCR the pages after
+// the cutoff, and any page still missing is filled from the text layer.
+export function ocrPageBlocks(text = '') {
+    const blocks = new Map();
+    const parts = String(text || '').split(/(?=^---\s*Page\s+\d+\s*---\s*$)/im);
+    for (const part of parts) {
+        const match = part.match(/^---\s*Page\s+(\d+)\s*---\s*\n?([\s\S]*)$/i);
+        if (!match) continue;
+        const page = Number(match[1]);
+        const body = match[2].trim();
+        if (page > 0 && body) blocks.set(page, body);
+    }
+    return blocks;
+}
+
+function isPlaceholderPageBody(body = '') {
+    return /^\[(?:Image\/scanned content|No selectable text) on page \d+\]$/i.test(String(body || '').trim());
+}
+
+export function mergeOcrWithTextLayer(ocrText = '', textLayerText = '', totalPages = 0) {
+    const ocrBlocks = ocrPageBlocks(ocrText);
+    const layerBlocks = ocrPageBlocks(textLayerText);
+    if (!ocrBlocks.size) {
+        // No page markers: coverage is unknowable, so keep the OCR and
+        // append the text layer under a disclosure rather than drop it.
+        const layer = String(textLayerText || '').trim();
+        return {
+            text: layer && !String(ocrText || '').includes(layer.slice(0, 200))
+                ? `${String(ocrText || '').trim()}\n\n[Selectable text layer from the same PDF, included because OCR coverage could not be verified page by page:]\n${layer}`
+                : String(ocrText || '').trim(),
+            coveredPages: [], filledPages: [], missingPages: []
+        };
+    }
+    const filledPages = [];
+    for (const [page, body] of layerBlocks) {
+        if (!ocrBlocks.has(page) && !isPlaceholderPageBody(body)) {
+            ocrBlocks.set(page, body);
+            filledPages.push(page);
+        }
+    }
+    const coveredPages = [...ocrBlocks.keys()].sort((a, b) => a - b);
+    const cap = totalPages > 0 ? Math.min(totalPages, PDF_OCR_PAGE_LIMIT) : (coveredPages.at(-1) || 0);
+    const missingPages = [];
+    for (let page = 1; page <= cap; page++) {
+        if (!ocrBlocks.has(page)) missingPages.push(page);
+    }
+    return {
+        text: coveredPages.map(page => `--- Page ${page} ---\n${ocrBlocks.get(page)}`).join('\n\n'),
+        coveredPages,
+        filledPages: filledPages.sort((a, b) => a - b),
+        missingPages
+    };
 }
 
 function buildResult(fields) {
@@ -811,31 +929,62 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
 
         try { allowGenerationAttempts(10); } catch (_) {}
         let lastGenStatus = 0;
-        for (const model of candidateModels) {
+        const generate = async (model, prompt) => {
             const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-                jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
+                jarvisBudget: { purpose: 'extraction', allowIncompleteDraft: true, responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                 body: JSON.stringify({
                     contents: [{
                         role: 'user',
-                        parts: [
-                            { text: `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully up to ${PDF_OCR_PAGE_LIMIT} pages per document (stop cleanly at Page ${PDF_OCR_PAGE_LIMIT} if longer).` },
-                            { fileData: { mimeType, fileUri } }
-                        ]
+                        parts: [{ text: prompt }, { fileData: { mimeType, fileUri } }]
                     }],
                     generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
                 })
             });
             lastGenStatus = genRes.status;
-            if (genRes.status === 401 || genRes.status === 403) {
-                return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini authentication HTTP ${genRes.status}` };
-            }
             const genJson = await genRes.json().catch(() => null);
-            const text = genJson?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('').trim() || '';
-            if (genRes.ok && text) {
-                return { ok: true, text, method: 'gemini_files_api', model };
+            const text = genJson?.candidates?.[0]?.content?.parts?.map(part => part?.text || '').join('').trim() || '';
+            const finishReason = String(genJson?.candidates?.[0]?.finishReason || '');
+            return {
+                status: genRes.status, ok: genRes.ok && Boolean(text), text, finishReason,
+                truncated: /^(?:MAX_TOKENS|MAX_OUTPUT_TOKENS|LENGTH)$/i.test(finishReason)
+            };
+        };
+        for (const model of candidateModels) {
+            const first = await generate(model,
+                `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully up to ${PDF_OCR_PAGE_LIMIT} pages per document (stop cleanly at Page ${PDF_OCR_PAGE_LIMIT} if longer).`);
+            if (first.status === 401 || first.status === 403) {
+                return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini authentication HTTP ${first.status}` };
             }
+            if (!first.ok) continue;
+            // MAX_TOKENS cutoff: continue in page batches on the same
+            // upload (before the finally-delete) instead of returning
+            // a silently truncated document.
+            let text = first.text;
+            let truncated = first.truncated;
+            for (let batch = 0; truncated && batch < 3; batch++) {
+                const covered = [...ocrPageBlocks(text).keys()];
+                if (!covered.length) break;
+                const startPage = Math.max(...covered);
+                if (startPage >= PDF_OCR_PAGE_LIMIT) break;
+                const endPage = Math.min(PDF_OCR_PAGE_LIMIT, startPage + 9);
+                const next = await generate(model,
+                    `Transcribe ONLY pages ${startPage} through ${endPage} of "${filename}". Include all readable text, tables (Markdown) and equations in that range, with "--- Page N ---" markers starting at Page ${startPage}. Do not include any page outside ${startPage}-${endPage}.`)
+                    .catch(() => null);
+                if (!next?.ok) break;
+                const blocks = ocrPageBlocks(text);
+                for (const [page, body] of ocrPageBlocks(next.text)) blocks.set(page, body);
+                const afterMax = Math.max(...blocks.keys(), 0);
+                text = [...blocks.keys()].sort((a, b) => a - b)
+                    .map(page => `--- Page ${page} ---\n${blocks.get(page)}`).join('\n\n');
+                truncated = next.truncated;
+                if (afterMax <= startPage && truncated) break;
+            }
+            return {
+                ok: true, text, method: 'gemini_files_api', model,
+                partial: truncated, truncated, finishReason: first.finishReason
+            };
         }
         return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini generation HTTP ${lastGenStatus || 502}` };
     } finally {
@@ -1033,7 +1182,7 @@ async function ocrEmbeddedImages(images = [], parentName = 'document', customKey
                 customKeys
             });
             if (res?.ok && res.text && hasUsefulServerText(res.text)) {
-                results.push(`[Embedded Image ${i + 1} OCR]\n${String(res.text).trim()}`);
+                results.push(`[Embedded Image ${i + 1} OCR]\n${String(res.text).trim()}${res.partial ? '\n[Note: OCR of this embedded image reached its output limit and may be incomplete.]' : ''}`);
             }
         } catch (_) {
             // Retain image in result.images so downstream multimodal chat sees it directly

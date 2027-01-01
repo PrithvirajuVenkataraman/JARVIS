@@ -838,3 +838,44 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
 });
 }
 });
+
+test('structured retryable dead end retries once and preserves sources; honest unavailable does not', async ({ page }) => {
+    const source = { id: 1, title: 'Orbital Telescope Source', url: 'https://example.org/telescope' };
+    let streamCalls = 0;
+    let recoveryCalls = 0;
+    await page.route('**/api/chat-groq', route => {
+        const body = route.request().postDataJSON();
+        if (!body.stream) {
+            recoveryCalls++;
+            return route.fulfill({ json: { success: true, response: 'Recovered verified answer. [1]',
+                sources: [], answerStatus: 'complete', completionStatus: 'complete',
+                provenance: 'web_grounded', verified: true } });
+        }
+        streamCalls++;
+        const payload = streamCalls === 1
+            ? { success: true, response: 'The answer service is temporarily unavailable. Please retry in a moment.',
+                sources: [source], answerStatus: 'unavailable', completionStatus: 'unavailable',
+                retryable: true, failureCode: 'research_unavailable', provenance: 'synthesis_fallback', verified: false }
+            : { success: true, response: 'No qualifying search results directly answered the question.',
+                sources: [], answerStatus: 'unavailable', completionStatus: 'unavailable',
+                retryable: false, provenance: 'no_sources', verified: false };
+        return route.fulfill({ contentType: 'text/event-stream',
+            body: `event: sources\ndata: ${JSON.stringify({ sources: payload.sources })}\n\nevent: delta\ndata: ${JSON.stringify({ text: payload.response })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n` });
+    });
+    await page.locator('#text-input').fill('Latest orbital telescope research updates');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Recovered verified answer.');
+    await expect(page.locator('.sources-toggle').last()).toContainText('Sources');
+    await page.locator('.sources-toggle').last().click();
+    await expect(page.locator('.research-source-link').last()).toContainText('Orbital Telescope Source');
+    expect(streamCalls).toBe(1);
+    expect(recoveryCalls).toBe(1);
+
+    await page.locator('#text-input').fill('Latest telescope calibration updates');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('No qualifying search results');
+    // Honest evidence unavailable earns no automatic second generation.
+    await page.waitForTimeout(1500);
+    expect(streamCalls).toBe(2);
+    expect(recoveryCalls).toBe(1);
+});

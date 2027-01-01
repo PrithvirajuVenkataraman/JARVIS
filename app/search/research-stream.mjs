@@ -129,10 +129,11 @@ export async function executeRemoteResearch(controller, options, helpers) {
             const code = String(result?.code || result?.error?.code || result?.failureCode || '').toLowerCase();
             if (['quota_exhausted', 'rate_limited', 'missing_credentials', 'dlp_violation',
                 'safety', 'context_exceeded', 'request_too_large'].includes(code)) return false;
-            if (result?.retryable === false || result?.clarification) return false;
-            if (result?.retryable === true) return true;
-            return String(result?.answerStatus || '').toLowerCase() === 'unavailable'
-                && String(result?.provenance || '').toLowerCase() !== 'evidence_policy';
+            if (result?.clarification) return false;
+            // Structured signal only: honest unavailable evidence
+            // (no sources / insufficient coverage) is terminal here;
+            // the server marks transient failures retryable:true.
+            return result?.retryable === true;
         };
         const finishOrRetry = result => {
             if (settled || controller.isTerminal) return;
@@ -207,7 +208,7 @@ export async function executeRemoteResearch(controller, options, helpers) {
                             answerStatus: preservedText ? 'partial' : 'unavailable',
                             verified: false,
                             code: data?.code || data?.error?.code || 'service_error',
-                            retryable: preservedText ? false : undefined,
+                            retryable: !preservedText && ['service_error', 'timeout', 'network_error', 'provider_error', 'incomplete_response'].includes(String(data?.code || data?.error?.code || 'service_error').toLowerCase()),
                             failureReason: controller.telemetry.searchError,
                             content: preservedText || 'Live research could not finish. Please try again.',
                             sources: controller.sources,
@@ -225,7 +226,7 @@ export async function executeRemoteResearch(controller, options, helpers) {
                     answerStatus: hasPreserved ? 'partial' : 'unavailable',
                     verified: false,
                     code: error?.code || 'service_error',
-                    retryable: hasPreserved ? false : undefined,
+                    retryable: !hasPreserved && ['service_error', 'timeout', 'network_error', 'provider_error', 'incomplete_response'].includes(String(error?.code || 'service_error').toLowerCase()),
                     failureReason: error.message,
                     content: preservedText || 'Live research could not finish. Please try again.',
                     sources: controller.sources,

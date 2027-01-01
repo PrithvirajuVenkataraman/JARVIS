@@ -1035,6 +1035,14 @@ export function createConverseController(options = {}) {
             }
 
             const hasValidTranscript = transcripts.some(text => text && hasSpeechContent(text));
+            if (segmentFailure && hasValidTranscript) {
+                // One segment failed while others transcribed: the held
+                // transcript is missing a part. Disclose it (held words
+                // are kept) instead of silently sending an incomplete
+                // turn when the reactor is pressed.
+                callbacks.onTelemetry({ event: 'segment_failed_disclosed', code: segmentFailure.code || '' });
+                callbacks.onError('Part of that could not be transcribed. Your other words are kept — please repeat the missing part before sending.');
+            }
             if (!result.ok && !hasValidTranscript) {
                 forceSubmitNext = false;
                 audioSession.setGate(false);

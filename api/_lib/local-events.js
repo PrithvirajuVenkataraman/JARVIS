@@ -1,7 +1,8 @@
 import { geocodeArea } from './places.js';
 import { normalizeUserLocation } from './user-location.js';
 import { fetchPublicResource } from './public-web-url.js';
-import { REALTIME_DOMAINS, planRealtimeRequest } from './realtime-engine.js';
+import { REALTIME_DOMAINS, planRealtimeRequest, isEntityOnlyRealtimeDomain } from './realtime-engine.js';
+import { publishedDocumentTime } from './hybrid-reranker.js';
 
 const USGS_QUERY_URL = 'https://earthquake.usgs.gov/fdsnws/event/1/query';
 const DAY_MS = 86_400_000;
@@ -143,9 +144,9 @@ async function resolveTarget({ route, request = null, userLocation, geographicPr
         // their handlers say so instead of searching worldwide.
         return { label: named, source: 'named_place_unresolved' };
     }
-    if (deviceCoords) {
-        return { ...deviceCoords, label: device.label || device.city || 'your location', source: 'device' };
-    }
+    // No device fallback for a request that is not anchored to the
+    // user area: an entity-only score/price/hours check must not be
+    // silently scoped to wherever the user happens to be.
     if (device?.label && userArea) {
         return { label: device.label, source: 'device_label' };
     }
@@ -329,14 +330,17 @@ export function buildLocalCurrentSearchQueries(request, placeLabel, { route = nu
         .replace(/\s+/g, ' ')
         .trim();
     const place = String(placeLabel || request?.place || '').trim();
-    if (!subject || !place) return [];
+    if (!subject || (!place && !isEntityOnlyRealtimeDomain(request?.domain))) return [];
     const time = localCurrentTimeLabel(request, route, { nowMs, timeZone });
-    const queries = [
+    const queries = place ? [
         `${subject} ${place} ${time}`,
         `${subject} in ${place} ${time.split(' ').slice(-3).join(' ')}`
+    ] : [
+        `${subject} ${time}`,
+        `${subject} ${time.split(' ').slice(-3).join(' ')}`
     ];
     for (const suffix of REALTIME_DOMAINS[request?.domain]?.querySuffixes || []) {
-        queries.push(`${subject} ${place} ${suffix} ${time}`);
+        queries.push(place ? `${subject} ${place} ${suffix} ${time}` : `${subject} ${suffix} ${time}`);
     }
     return [...new Set(queries.map(q => q.replace(/\s+/g, ' ').trim()).filter(q => q && !new RegExp(RELATIVE_PLACE_RE.source, 'i').test(q)))].slice(0, 3);
 }
@@ -511,6 +515,16 @@ export async function resolveLocalCurrentTurn({
         return result ? { ...result, domain: 'earthquake', localCurrentRequest: request } : null;
     }
     const target = await resolveTarget({ route, request, userLocation, geographicPreference, fetchFn, signal });
+    if (!target?.label && isEntityOnlyRealtimeDomain(request.domain) && request.userArea !== true) {
+        const searchQueries = buildLocalCurrentSearchQueries(request, '', { route, nowMs, timeZone });
+        if (!searchQueries.length) return null;
+        return {
+            action: 'search', domain: request.domain, localCurrentRequest: request,
+            placeLabel: '', target: null, searchQueries,
+            realtimePlan: planRealtimeRequest(route, { placeLabel: '', hasCoords: false }),
+            standaloneQuery: searchQueries[0], needsLocation: false
+        };
+    }
     if (!target?.label) {
         if (request.userArea !== true) return null;
         const response = `I need your location to check ${label} near you. Tap “Use my location”, or name a city or area.`;
@@ -551,20 +565,28 @@ export function localCurrentPlaceTerms(placeLabel) {
 }
 
 export function isLocalCurrentFact(fact, scope, source = null, { nowMs = Date.now(), placeInContext = false } = {}) {
-    if (!scope?.placeLabel) return true;
+    if (!scope) return true;
     const text = `${fact?.value || ''} ${fact?.quote || ''}`;
     const haystack = `${text} ${source?.title || ''}`.toLowerCase();
     const terms = localCurrentPlaceTerms(scope.placeLabel);
-    if (!placeInContext && terms.length && !terms.some(term => haystack.includes(term))) return false;
-    if (WORLDWIDE_RE.test(text) && !terms.some(term => text.toLowerCase().includes(term))) return false;
+    if (scope.placeLabel && !placeInContext && terms.length && !terms.some(term => haystack.includes(term))) return false;
+    if (scope.placeLabel && WORLDWIDE_RE.test(text) && !terms.some(term => text.toLowerCase().includes(term))) return false;
     if (TIME_SENSITIVE_DOMAINS.has(scope.domain)) {
-        const years = (text.match(/\b(19\d{2}|20\d{2})\b/g) || []).map(Number);
-        const currentYear = new Date(nowMs).getUTCFullYear();
-        if (years.length && Math.max(...years) < currentYear) return false;
-        const published = source?.publishedAt || source?.published || source?.date || '';
-        const publishedMs = published ? Date.parse(String(published)) : NaN;
-        const maxAgeDays = scope.temporalWindow === 'month' ? 45 : scope.temporalWindow === 'week' ? 14 : 4;
-        if (Number.isFinite(publishedMs) && nowMs - publishedMs > maxAgeDays * DAY_MS) return false;
+        // Age, not calendar year, decides staleness: a 31 Dec fact is
+        // still current on 1 Jan, and a January fact is stale by June
+        // of the same year. Publication time only; inferred/event
+        // dates do not qualify, and undated copy cannot prove a
+        // time-sensitive fact unless it is a structured official source.
+        const publishedMs = source ? publishedDocumentTime(source, nowMs) : null;
+        const domainMaxDays = (REALTIME_DOMAINS[scope.domain]?.maxEvidenceAgeMs || 4 * DAY_MS) / DAY_MS;
+        const maxAgeDays = scope.temporalWindow === 'month' ? Math.max(45, domainMaxDays)
+            : scope.temporalWindow === 'week' ? Math.max(14, domainMaxDays) : domainMaxDays;
+        if (publishedMs) {
+            if (publishedMs - nowMs > 15 * 60_000) return false;
+            if (nowMs - publishedMs > maxAgeDays * DAY_MS) return false;
+        } else if (source && !source.qualitySignals?.includes('official_api')) {
+            return false;
+        }
     }
     return true;
 }
