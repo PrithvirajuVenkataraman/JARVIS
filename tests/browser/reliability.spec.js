@@ -31,7 +31,7 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         expect(await page.evaluate(async () => (await document.fonts.load('400 16px "Inter Variable"')).some(face => face.status === 'loaded'))).toBe(true);
         for (const selector of ['.chat-bubble-user p', '.assistant-message-text']) {
             const style = await page.locator(selector).first().evaluate(element => ({ size: parseFloat(getComputedStyle(element).fontSize), family: getComputedStyle(element).fontFamily }));
-            if (width <= 640) expect(style.size).toBe(14);
+            if (width <= 640) expect(style.size).toBe(16);
             else expect(style.size).toBeGreaterThanOrEqual(15);
             expect(style.family).toContain('Inter Variable');
         }
@@ -449,7 +449,7 @@ test('composer is neutral, has no empty badge, and fits a shortened mobile viewp
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await input.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
     const send = await page.locator('#send-message-btn').boundingBox(); expect(send.height).toBeGreaterThanOrEqual(44);
-    expect(await page.locator('#input-bar-inner').evaluate(element => getComputedStyle(element).boxShadow)).toBe('none');
+    expect(await page.locator('#input-bar-inner').evaluate(element => getComputedStyle(element).boxShadow)).toBe('rgba(0, 0, 0, 0.32) 0px 8px 32px 0px');
 });
 
 test('document references survive reopening and stay inside their conversation', async ({ page }) => {
