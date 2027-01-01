@@ -906,6 +906,29 @@ export function detectExplicitFormatRequest(query = '') {
 // turn is honestly retryable. Structured tables/news keep their renderer.
 export const LEGACY_EXTRACTIVE_SUMMARIZER = null;
 
+// Verifier-decider repair: when a summary draft mixes supported and
+// unsupported sentences, publish only the cited sentences that bind to
+// verified facts instead of discarding the whole answer or dumping raw
+// scraped fragments.
+export function salvageSupportedSummarySentences(prose, facts = [], question = '', sources = []) {
+    const text = String(prose || '').trim();
+    if (!text || hasRawMarkup(text) || !facts.length) return null;
+    const validIds = new Set(facts.map(f => Number(f.sourceId)).filter(Number.isInteger));
+    const allowedNumbers = buildAllowedNumberTokens(`${question} ${facts.map(f => `${f.value || ''} ${f.quote || ''}`).join(' ')}`);
+    const sentences = text.replace(/\s+/g, ' ').match(/[^.!?]+(?:\[\d+(?:\s*,\s*\d+)*\])?\s*[.!?]/g) || [];
+    const kept = sentences.map(sentence => sentence.trim()).filter(sentence => {
+        const cited = [...sentence.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)]
+            .flatMap(match => match[1].split(',').map(part => Number(part.trim())));
+        if (!cited.length || cited.some(id => !validIds.has(id))) return false;
+        const numbers = (sentence.replace(/\[\d+(?:\s*,\s*\d+)*\]/g, ' ').match(NUMBER_TOKEN_RE) || [])
+            .map(token => token.replace(/,/g, ''));
+        if (numbers.some(number => !allowedNumbers.has(number))) return false;
+        return validateClaimBindings(sentence, facts, question, { sources }).ok;
+    });
+    const body = kept.join(' ').trim();
+    return body.length >= 60 ? body : null;
+}
+
 export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {
     const data = liveSearchPresentationData(question, Array.isArray(validation?.facts) ? validation.facts : [], _sources, options);
     const facts = data.verifiedFacts;
@@ -965,6 +988,12 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 })
             ), attemptMs, options.signal).catch(() => null);
             if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) break;
+            // On the last attempt, salvage supported sentences rather
+            // than returning unavailable for a mostly-grounded draft.
+            if (attempt === 2 && typeof modelText === 'string') {
+                modelText = salvageSupportedSummarySentences(modelText, facts, question, data.results);
+                if (modelText) break;
+            }
             modelText = null;
         }
         if (options.ledger && presentationLedger?.attempts?.length) {
@@ -972,7 +1001,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             options.ledger.calls += presentationLedger.calls;
         }
         if (!modelText && options.onPresentationFallback) options.onPresentationFallback();
-        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) {
+        if (typeof modelText === 'string' && (verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results }) || salvageSupportedSummarySentences(modelText, facts, question, data.results) === modelText)) {
             let body = normalizeReplyText(modelText.trim());
             if (!explicitFormat && !wantsRecentSearchNews(question)) {
                 // Final presentation is flowing prose: a model bullet
