@@ -403,3 +403,22 @@ test('raw Wikipedia Parsoid markup never reaches extractive or formatted answers
     assert.doesNotMatch(formatted, /data-mw|"parts"|"template"|"wt"|\.\/Template:|<\/span>/);
     assert.equal(verifyFluentProseAgainstFacts(`Magale is a song. ${parsoid} [1]`, [{ sourceId: 1, value: 'Magale is a song.' }], 'Magale song', { sources }), false);
 });
+
+test('ample qualifying sources answer confidently without blanket coverage disclaimer', async () => {
+    const { formatVerifiedFactsMarkdown, hasSufficientCoverage } = await import('../api/_lib/research-engine.js');
+    const sources = Array.from({ length: 8 }, (_, i) => ({ id: i + 1, title: `Magale source ${i + 1}`, url: `https://example.com/magale/${i + 1}` }));
+    const facts = [
+        { sourceId: 1, value: 'Magale is sung by Harini and Sai Abhyankkar.' },
+        { sourceId: 1, value: 'Sai Abhyankkar composed the music for Magale.' },
+        { sourceId: 2, value: 'Karthik Netha wrote the lyrics for Magale.' },
+        { sourceId: 2, value: 'Magale is from the film Baththa.' }
+    ];
+    assert.equal(hasSufficientCoverage({ facts, sources, gaps: [] }), true);
+    const answer = formatVerifiedFactsMarkdown({ facts, gaps: [], answerStatus: 'partial' }, 'Magale song', sources);
+    assert.doesNotMatch(answer, /Coverage was limited/);
+    const withGap = formatVerifiedFactsMarkdown({ facts, gaps: [{ detail: 'the exact release date', publicDetail: 'the exact release date' }], answerStatus: 'partial' }, 'Magale song release date', sources);
+    assert.doesNotMatch(withGap, /Coverage was limited/);
+    assert.match(withGap, /did not confirm the exact release date/);
+    const sparse = formatVerifiedFactsMarkdown({ facts: facts.slice(0, 2), gaps: [] }, 'Magale song', sources.slice(0, 1));
+    assert.match(sparse, /Coverage was limited/);
+});

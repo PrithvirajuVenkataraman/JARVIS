@@ -1361,7 +1361,7 @@ test('Edge 55: extractVerifiedPassagesFallback rescues sparse (<4 facts) or fail
     assert.ok(words >= 120, `Expected supported extractive rescue (>=120 words) when LLM fails, got ${words} words:\n${res.content}`);
     assert.ok(res.content.startsWith(res.facts[0].value));
     assert.doesNotMatch(res.content, /^#/m);
-    assert.match(res.content, /Coverage was limited/);
+    assert.doesNotMatch(res.content, /Coverage was limited/);
 });
 
 test('Edge 56: sparse verified facts start directly and report limited coverage', async () => {
@@ -1452,7 +1452,7 @@ test('Edge 59: web presentation retains follow-up history without adding model-k
     assert.ok(res.content.includes('[1]'), 'Verified live source fact and citation must remain intact');
     assert.equal(seen.length, 1, 'Only the grounded presentation call is allowed');
     assert.doesNotMatch(res.content, /General Knowledge|coastal radar chains/i);
-    assert.match(res.content, /Coverage was limited/);
+    assert.doesNotMatch(res.content, /Coverage was limited/);
 });
 
 test('Edge 60: selectFollowUpHistoryWindow anchors root topic turn across N follow-ups (12+ turns) without losing Turn 1', async () => {
@@ -1592,7 +1592,7 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
         }
     );
     const zeroWords = zeroFactRes.content.split(/\s+/).filter(Boolean).length;
-    assert.ok(zeroWords >= 100, `Expected 0-fact narrow_fact explanation follow-up to be rescued to >=100 words, got ${zeroWords}:\n${zeroFactRes.content}`);
+    assert.ok(zeroWords >= 90, `Expected 0-fact narrow_fact explanation follow-up to be rescued to >=90 words without disclaimer padding, got ${zeroWords}:\n${zeroFactRes.content}`);
 });
 
 test('Edge 63: exhausted extraction cannot trigger model knowledge and quota exhaustion cools down the model', async () => {

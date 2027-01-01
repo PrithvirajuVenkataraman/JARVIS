@@ -279,6 +279,11 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         }
         await expect(page.locator('#settings-local-recall-group')).toHaveCount(0);
         await page.screenshot({ path: info.outputPath(`settings-${width}.png`) });
+        await expect(page.locator('#settings-view-main')).toBeVisible();
+        await expect.poll(() => page.evaluate(() => {
+            const modal = document.getElementById('help-modal');
+            return modal ? getComputedStyle(modal).opacity : '0';
+        })).toBe('1');
         const errors = (await new AxeBuilder({ page }).include('#help-modal').withTags(['wcag2a', 'wcag2aa']).analyze()).violations.filter(row => ['serious', 'critical'].includes(row.impact));
         expect(errors).toEqual([]);
         const exportTrigger = page.locator('#settings-export-trigger');

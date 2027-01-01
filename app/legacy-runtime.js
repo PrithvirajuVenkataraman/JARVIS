@@ -4579,7 +4579,10 @@ async function streamChatCompletion(payload, options = {}) {
             hideThinkingIndicator(true);
             if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
         }
-        reader.releaseLock();
+        // WebKit throws when releasing a reader whose cancel is
+        // still settling (or that never locked); that must never
+        // mask the completed done payload or the original error.
+        try { reader?.releaseLock(); } catch (_) { /* already released */ }
     }
 
     const finalResponse = typeof donePayload?.response === 'string' && donePayload.response.trim() ? donePayload.response : accumulated;

@@ -602,6 +602,29 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     return true;
 }
 
+
+// Coverage is about whether the requested requirements are answered,
+// not an arbitrary distinct-source count. Six qualifying sources with
+// cited facts from two of them is sufficient; a blanket disclaimer in
+// that case undermines a correct answer. Only genuinely thin evidence
+// (few facts, one source, no satisfied status) earns the note, and
+// specific missing details are named via gaps instead.
+export function hasSufficientCoverage({ facts = [], sources = [], answerStatus = '', gaps = [] } = {}) {
+    const factList = Array.isArray(facts) ? facts.filter(f => String(f?.value || '').trim()) : [];
+    if (!factList.length) return false;
+    if (Array.isArray(gaps) && gaps.length) return false;
+    if (answerStatus === 'complete') return true;
+    const distinct = new Set(factList.map(f => Number(f.sourceId)).filter(Number.isInteger)).size;
+    const totalSources = Array.isArray(sources) ? sources.length : 0;
+    if (factList.length >= 3 && distinct >= 2) return true;
+    if (totalSources >= 3 && factList.length >= 2 && distinct >= 2) return true;
+    if (factList.length >= 4 && totalSources >= 3) return true;
+    return false;
+}
+const coverageNote = (validation, facts, sources) => (validation?.gaps?.length
+    || hasSufficientCoverage({ facts, sources, answerStatus: validation?.answerStatus, gaps: validation?.gaps || [] }))
+    ? '' : 'Coverage was limited to the qualifying results.';
+
 export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _sources = []) {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
@@ -720,7 +743,6 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const hasStructuredComparison = (bucketA.length > 0 && bucketB.length > 0) || bucketA.length >= 2 || bucketB.length >= 2;
         if (hasStructuredComparison) {
             const explicitTable = detectExplicitFormatRequest(_question) === 'table';
-            const distinctSources = new Set(uniqueFacts.map(f => Number(f.sourceId))).size;
             const details = formatPublicResearchGaps(gaps);
             if (explicitTable) {
                 const rows = Math.max(bucketA.length, bucketB.length, 1);
@@ -733,7 +755,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
                 return normalizeReplyText([
                     tableLines.join('\n'),
                     bucketShared.length ? bucketShared.join(' ') : '',
-                    distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+                    coverageNote(validation, renderFacts, _sources),
                     details ? `*Note: Live sources did not confirm ${details}.*` : ''
                 ].filter(Boolean).join('\n\n'));
             }
@@ -743,7 +765,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
             if (bucketShared.length) sections.push(bucketShared.join(' '));
             return normalizeReplyText([
                 sections.join('\n\n'),
-                distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+                coverageNote(validation, renderFacts, _sources),
                 details ? `*Note: Live sources did not confirm ${details}.*` : ''
             ].filter(Boolean).join('\n\n'));
         }
@@ -774,7 +796,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && renderFacts.every(fact => fact.label);
         return normalizeReplyText([
             items.join('\n'),
-            !fullyAnsweredSpecificFacts && distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+            fullyAnsweredSpecificFacts ? '' : coverageNote(validation, cappedFacts, _sources),
             practicalThinNote(distinctSources),
             details ? `*Note: Live sources did not confirm ${details}.*` : ''
         ].filter(Boolean).join('\n\n'));
@@ -823,7 +845,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
     return normalizeReplyText([
         lead, items.join(explicitBullets ? '\n' : '\n\n'),
-        !fullyAnsweredSpecificFacts && groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
+        fullyAnsweredSpecificFacts ? '' : coverageNote(validation, renderFacts, _sources),
         practicalThinNote(groups.length),
         details ? `*Note: Live sources did not confirm ${details}.*` : ''
     ].filter(Boolean).join('\n\n'));
@@ -929,8 +951,11 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 body = body.split(/\n{2,}/).map(block => block.split('\n')
                     .map(line => line.replace(/^\s*[-*\u2022]\s+/, '').trim()).filter(Boolean).join(' ')).join('\n\n');
             }
-            const count = new Set(facts.map(fact => fact.sourceId)).size;
-            const limited = count < 3 && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
+            if (hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps })) {
+                body = body.replace(/\s*Coverage was limited to the qualifying results\.?/giu, '').trim();
+            }
+            const limited = !hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps })
+                && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
             const note = gaps.length && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : '';
             return body + limited + note;
         }
@@ -2025,7 +2050,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     claims: mergedFacts,
                     answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
                     verified: false, // extractive/snippet/headline passages are never marked verified
-                    content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
+                    content: formatVerifiedFactsMarkdown({ ...validation, facts: mergedFacts, gaps: validation.gaps || [] }, plan.query, finalSources)
                 };
                 warnings.add('extractive_fallback');
             }
@@ -2048,7 +2073,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (accepted.length) {
                     const facts = [...validation.facts, ...accepted];
                     validation = { ...validation, facts, claims: facts, verified: false,
-                        answerStatus: validation.answerStatus === 'complete' ? 'partial' : validation.answerStatus,
+                        answerStatus: validation.answerStatus === 'complete' || hasSufficientCoverage({ facts, sources: finalSources, gaps: validation.gaps || [] })
+                            ? 'complete' : validation.answerStatus,
                         coverage: { ...validation.coverage, usefulCount: new Set(facts.map(fact => fact.sourceId)).size } };
                     warnings.add('extractive_fallback');
                     diagnostic({ stage: 'validation', reason: 'evidence_depth_topup', resultCount: accepted.length });
@@ -2105,7 +2131,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     claims: mergedFacts,
                     answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
                     verified: false, // extractive/snippet/headline passages are never marked verified
-                    content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
+                    content: formatVerifiedFactsMarkdown({ ...validation, facts: mergedFacts, gaps: validation.gaps || [] }, plan.query, finalSources)
                 };
             }
         }
@@ -2391,10 +2417,20 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         // Snippet/extractive/headline passages and snippet-dump shaped
         // content are partial evidence, never a verified complete answer.
+        const sufficientFinalCoverage = hasSufficientCoverage({
+            facts: validation.facts || [], sources: finalSources,
+            answerStatus: validation.answerStatus, gaps: validation.gaps || []
+        }) && !wantsModelReleaseTable(query);
+        if (sufficientFinalCoverage && answerStatus === 'partial' && !modelKnowledgeFallback) {
+            // Verbatim cited passages from ample qualifying sources
+            // answer the question; extractive origin alone is not a
+            // missing detail, so no partial/coverage disclaimer.
+            answerStatus = 'complete';
+        }
         if ((validation.facts || []).some(fact => fact.extractiveFallback || fact.snippetFallback || fact.headlineFallback)
             || (localScope && isSnippetDump(content, planRealtimeRequest(routerRoute, { placeLabel: localScope.placeLabel })))) {
             verified = false;
-            if (answerStatus === 'complete') answerStatus = 'partial';
+            if (answerStatus === 'complete' && !sufficientFinalCoverage) answerStatus = 'partial';
             warnings.add('extractive_fallback');
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
