@@ -32,7 +32,7 @@ test('failed evidence retrieval finishes honestly without making a fallback chat
         const payload = route.request().postDataJSON();
         if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Performer company' } });
         expect(payload.webMode).toBe('force');
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'I could not verify that from live sources; search is unavailable right now.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'I could not verify that from live sources; search is unavailable right now.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Does the performer own a production company?'); await page.locator('#text-input').press('Enter');
@@ -55,7 +55,7 @@ test('live research remains active beyond the generic interaction watchdog', asy
             window.__researchRequests++;
             return new Response(new ReadableStream({ async start(controller) {
                 const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
                 await new Promise(resolve => window.addEventListener('test:release-research', resolve, { once: true }));
                 send('done', { response: 'The available sources could not establish the exact date.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' });
                 controller.close();
@@ -92,7 +92,7 @@ test('stopping a pending live search ends the submission without starting anothe
             window.__researchRequests++;
             return new Response(new ReadableStream({ async start(controller) {
                 const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
                 await new Promise(resolve => window.addEventListener('test:release-research', resolve, { once: true }));
                 try { send('done', { response: 'Unexpected retry', sources: [], completionStatus: 'complete' }); controller.close(); } catch {}
             } }), { headers: { 'content-type': 'text/event-stream' } });
@@ -121,7 +121,7 @@ test('unverified source links remain available without a second ungrounded answe
         if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Harbor Robotics CEO' } });
         const source = { id: 1, title: 'Related company report', url: 'https://example.com/report', description: 'The company released a report.' };
         const content = 'I couldn’t verify the current officeholder from the sources available.';
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'unavailable', verified: false, provenance: 'synthesis_fallback' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'unavailable', verified: false, provenance: 'synthesis_fallback' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Who is the current CEO of Harbor Robotics?');
@@ -146,7 +146,7 @@ test('a hybrid explanation can finish from model knowledge when live verificatio
         expect(payload.webMode).toBe('force');
         expect(payload.preferences.webMode).toBe('force');
         expect(payload).not.toHaveProperty('hybridLiveGrounded');
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [], verified: false, provenance: 'model_knowledge', completionStatus: 'complete' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [], verified: false, provenance: 'model_knowledge', completionStatus: 'complete' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('How does a lens focus light?');
@@ -165,7 +165,7 @@ test('partial factual answers retain uncertainty and source references without s
         const payload = route.request().postDataJSON();
         if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Rowan Vale' } });
         const source = { id: 1, title: 'Performer credits', url: 'https://example.com/credits', description: 'The performer is credited as a singer on the official credits page.' };
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'partial', verified: false, provenance: 'web_grounded', verificationScope: 'retrieved_passages' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'partial', verified: false, provenance: 'web_grounded', verificationScope: 'retrieved_passages' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('What does singer Rowan Vale do and which businesses does Rowan Vale own?'); await page.locator('#text-input').press('Enter');
@@ -190,7 +190,7 @@ for (const webMode of ['auto', 'force']) {
             if (!body?.stream || body?.intent === 'chat_title') return route.fulfill({ json: { success: true, response: 'New Harbor mayor' } });
             requests.push(body);
             const text = requests.length === 1 ? answer : career;
-            return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response: text, sources: [source], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
+            return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response: text, sources: [source], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
         });
         const input = page.locator('#text-input');
         const submit = async text => { await input.fill(text); await input.press('Enter'); };

@@ -161,7 +161,7 @@ test('21: TTS stop during decode returns promptly and next turn can play', async
 
 test('22: live-RAG status sequence is Searching, Reading, Synthesizing', () => {
     const chat = fs.readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
-    const start = chat.indexOf("stage: 'searching', label: 'Searching…'");
+    const start = chat.indexOf("stage: 'searching', label: 'Searching'");
     assert.ok(start > 0);
     const slice = chat.slice(start, start + 6000);
     const reading = slice.indexOf("stage: 'reading'");

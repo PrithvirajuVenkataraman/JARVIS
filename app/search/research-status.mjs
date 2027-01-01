@@ -1,6 +1,6 @@
 /**
  * Sequential live-search status phases (Perplexity-style):
- *   Searching… → Reading live sources… → Synthesizing… → answer, sources below
+ *   Searching → Reading live sources → Synthesizing → answer, sources below
  *
  * The research engine already emits stage searching|researching|reading|
  * synthesizing in order within a round, but rounds repeat
@@ -31,9 +31,9 @@ const ACTIVE_PHASES = new Set(['searching', 'reading', 'synthesizing']);
 const TERMINAL_PHASES = new Set(['done', 'no_sources', 'error']);
 
 export const RESEARCH_PHASE_LABELS = Object.freeze({
-    searching: 'Searching…',
-    reading: 'Reading live sources…',
-    synthesizing: 'Synthesizing…',
+    searching: 'Searching',
+    reading: 'Reading live sources',
+    synthesizing: 'Synthesizing',
     answering: '',
     done: '',
     no_sources: 'No live sources found',

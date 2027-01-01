@@ -70,7 +70,7 @@ test('source-only news finishes through research without launching another model
         expect(payload.webMode).toBe('force');
         expect(payload.message).toBe('Latest telescope research findings, sources only');
         const sources = [{ id: 1, title: 'Telescope research finding', url: 'https://science.example.com/finding', snippet: 'A reference-star calibration reduced detector noise in a laboratory study.' }];
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'A laboratory study reported reduced detector noise. [1]', sources, answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'A laboratory study reported reduced detector noise. [1]', sources, answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.evaluate(() => { window.researchSubmission = window.sendTextInput({ text: 'Latest telescope research findings, sources only', source: 'text' }); });

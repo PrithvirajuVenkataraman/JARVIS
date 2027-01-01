@@ -617,6 +617,10 @@ export function hasSufficientCoverage({ facts = [], sources = [], answerStatus =
     // nothing the user asked for, so it cannot by itself make an
     // otherwise well-sourced answer "limited".
     if (specificResearchGaps(gaps).length) return false;
+    // A genuinely unmet explicit requirement (identity, date, value)
+    // stays partial even when its public label is a placeholder we
+    // refuse to publish; ample unrelated facts do not answer it.
+    if ((Array.isArray(gaps) ? gaps : []).some(gap => gap?.explicit === true)) return false;
     if (answerStatus === 'complete') return true;
     const distinct = new Set(factList.map(f => Number(f.sourceId)).filter(Number.isInteger)).size;
     const totalSources = Array.isArray(sources) ? sources.length : 0;
@@ -966,7 +970,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             // missing-detail note, and never publish a generic
             // "remaining details" note at all.
             body = body
-                .replace(/\s*\*?Note: Live sources did not confirm (?:the )?remaining (?:details|information)\.?\*?/giu, '')
+                .replace(/\s*\*?Note: Live sources did not confirm (?:the )?(?:remaining (?:details|information)|requested (?:identity|details|figure)|complete list|background details|current status and recent developments|historical attribution|applicable conditions or exceptions|remaining points of comparison|requested work or career details|work[’']s identity or attribution)\.?\*?/giu, '')
                 .trim();
             if (sufficient || specificGaps.length) {
                 body = body.replace(/\s*Coverage was limited to the qualifying results\.?/giu, '').trim();

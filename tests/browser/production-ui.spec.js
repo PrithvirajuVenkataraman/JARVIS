@@ -126,7 +126,7 @@ test('status label white shimmer sweeps left to right, reduced motion static', a
     const style = await page.evaluate(() => {
         const el = document.createElement('span');
         el.className = 'research-phase-active';
-        el.textContent = 'Searching…';
+        el.textContent = 'Searching';
         document.body.append(el);
         const cs = getComputedStyle(el);
         return { animationName: cs.animationName, backgroundImage: cs.backgroundImage, fill: cs.webkitTextFillColor };
@@ -134,6 +134,7 @@ test('status label white shimmer sweeps left to right, reduced motion static', a
     expect(style.animationName).toBe('jarvis-status-shimmer');
     expect(style.backgroundImage).toContain('linear-gradient');
     expect(style.backgroundImage).toContain('255, 255, 255');
+    await shot(page, 'phone-status-searching');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const reduced = await page.evaluate(() => getComputedStyle(document.querySelector('.research-phase-active')).animationName);
     expect(reduced).toBe('none');

@@ -31,10 +31,10 @@ test('status labels use one sentence-case vocabulary', () => {
     assert.ok(!legacy.includes("label = 'SEARCHING'"));
     assert.ok(!legacy.includes("label: 'SEARCHING'"));
     assert.match(legacy, /function normalizeStatusLabel/);
-    assert.match(legacy, /return 'Searching…'/);
+    assert.match(legacy, /return 'Searching'/);
     // Synthesizing must never collapse into Searching.
-    assert.match(legacy, /synthesiz\/i\.test\(label\)\) return 'Synthesizing…'/);
-    assert.match(legacy, /\{ key: 'synthesizing', label: 'Synthesizing…' \}/);
+    assert.match(legacy, /synthesiz\/i\.test\(label\)\) return 'Synthesizing'/);
+    assert.match(legacy, /\{ key: 'synthesizing', label: 'Synthesizing' \}/);
     assert.match(styles, /\.synthesizing-blinker-text \{[^}]*text-transform: none;/s);
     // Live region announces its text once; no duplicate aria-label.
     assert.match(legacy, /blinker\.setAttribute\('aria-live', 'polite'\)/);

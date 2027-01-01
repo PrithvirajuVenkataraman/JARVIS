@@ -22,18 +22,18 @@ test('phase sequence: Searching → Reading live sources → answer', () => {
     let state = createResearchPhaseState();
     state = reduceResearchPhase(state, { stage: 'searching', message: 'Finding relevant sources…' });
     assert.equal(state.phase, 'searching');
-    assert.equal(researchPhaseLabel(state), 'Searching…');
+    assert.equal(researchPhaseLabel(state), 'Searching');
     // Domains discovered during searching: still Searching, logos fill in.
     state = reduceResearchPhase(state, { stage: 'searching', message: 'Scanning discovered sources…' });
     assert.equal(state.phase, 'searching');
     state = reduceResearchPhase(state, { stage: 'reading', message: 'Reading relevant source pages…' });
     assert.equal(state.phase, 'reading');
-    assert.equal(researchPhaseLabel(state), 'Reading live sources…');
+    assert.equal(researchPhaseLabel(state), 'Reading live sources');
     const steps = researchPhaseSteps(state);
     assert.equal(steps.filter(step => step.status === 'active').length, 1, 'exactly one active label');
     assert.deepEqual(steps.map(step => step.status), ['active'], 'previous label disappears');
     state = reduceResearchPhase(state, { stage: 'synthesizing', message: 'Checking the requested facts…' });
-    assert.equal(researchPhaseLabel(state), 'Synthesizing…');
+    assert.equal(researchPhaseLabel(state), 'Synthesizing');
     assert.equal(state.detail, 'Checking the requested facts…');
     state = reduceResearchPhase(state, { type: 'token' });
     assert.equal(state.phase, 'answering');
@@ -50,7 +50,7 @@ test('round-2 researching never regresses the main label', () => {
         { stage: 'reading' }
     ]);
     assert.equal(state.phase, 'synthesizing');
-    assert.equal(researchPhaseLabel(state), 'Synthesizing…');
+    assert.equal(researchPhaseLabel(state), 'Synthesizing');
     assert.equal(state.detail, 'Searching for the missing details…', 'detail line only');
 });
 
@@ -85,16 +85,16 @@ test('DOM wiring: one static label component, blinker suppressed, no favicons be
     assert.match(runtime, /advanceResearchPhase/, 'phase reducer wired in legacy');
     assert.match(runtime, /__jarvisResearchStatusActive/, 'blinker suppression flag');
     assert.match(runtime, /research-phase-active/, 'one static phase label');
-    assert.match(runtime, /phaseName === 'reading'[\s\S]{0,120}'Reading live sources…'/, 'placeholder reading label');
+    assert.match(runtime, /phaseName === 'reading'[\s\S]{0,120}'Reading live sources'/, 'placeholder reading label');
     assert.ok(!runtime.includes('phaseDetail'), 'invisible detail cannot bust the render signature');
     assert.match(runtime, /phase-only:/, 'status render signature is label-only');
     assert.ok(!/setTimeout\(\(\) => showConsultedSources/.test(runtime), 'no unbounded consulted-sources retry');
     assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'no_sources'/, 'NO_SOURCES rendered');
     assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'aborted'/, 'abort cleaned up');
     assert.match(runtime, /state === 'SOURCE_VALIDATION'/, 'local bounded reading step handled');
-    assert.match(runtime, /'Reading live sources…'/, 'reading phase label');
+    assert.match(runtime, /'Reading live sources'/, 'reading phase label');
     assert.ok(!runtime.includes('✓ Searching'), 'completed step label gone');
-    assert.match(runtime, /Synthesizing…/, 'synthesizing label');
+    assert.match(runtime, /Synthesizing/, 'synthesizing label');
     assert.match(runtime, /insertBefore\(bar, (?:textEl|answerTextEl)\.nextSibling\)/, 'sources below answer');
     assert.match(runtime, /aria-live="polite"/, 'aria-live header');
     assert.ok(!runtime.includes('Searching live sources...'), 'old stacked label gone');
@@ -295,4 +295,16 @@ test('the research progress bar cannot expose an inline Thinking placeholder or 
     assert.match(runtime, /bubble\.querySelectorAll\('\.streaming-placeholder'\)\.forEach\(node => node\.remove\(\)\)/);
     assert.match(runtime, /bubble\.querySelector\('\.thinking-process-card\.is-active'\)\?\.remove\(\)/);
     assert.match(runtime, /if \(!researchOwnsProgress && \(isThinkingStream \|\| thinkingCard\)\)/);
+});
+
+test('status labels have no ellipsis and keep the white shimmer', () => {
+    for (const stage of ['searching', 'reading', 'synthesizing']) {
+        const label = researchPhaseLabel(run([{ stage }]));
+        assert.doesNotMatch(label, /(?:…|\.\.\.)$/, label);
+    }
+    assert.match(runtime, /label: 'Reconnecting'/);
+    assert.doesNotMatch(runtime, /(?:Searching|Reading live sources|Synthesizing|Reconnecting)(?:…|\.\.\.)/);
+    const coreUx = fs.readFileSync('app/core-ux.css', 'utf8');
+    assert.match(coreUx, /@keyframes jarvis-status-shimmer/);
+    assert.match(coreUx, /animation: jarvis-status-shimmer/);
 });

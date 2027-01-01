@@ -4812,7 +4812,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 userMessage: normalizedUserMessage, streaming: true, reset: true, sources: []
             });
         }
-        showThinkingIndicator('Reconnecting…');
+        showThinkingIndicator('Reconnecting');
         const progress = setInterval(() => noteComposerProgress(), 5000);
         try {
             // No backoff before recovery: the server already swept its
@@ -8565,9 +8565,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function normalizeStatusLabel(rawLabel) {
             const label = String(rawLabel || '').trim();
-            if (/\bsynthesiz/i.test(label)) return 'Synthesizing…';
+            if (/\breconnecting\b/i.test(label)) return 'Reconnecting';
+            if (/\breading\s+(?:live\s+)?sources?\b/i.test(label)) return 'Reading live sources';
+            if (/\bsynthesiz/i.test(label)) return 'Synthesizing';
             if (/\bsearch(?:ing)?\b/i.test(label) || /\b(searching the web|sources?|retriev|web search)\b/i.test(label)) {
-                return 'Searching…';
+                return 'Searching';
             }
             if (/\brecall/i.test(label)) return 'Recalling what you said…';
             if (/\banalyz/i.test(label)) return 'Thinking…';
@@ -11558,7 +11560,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function renderAssistantCompletionNotice(row, status) {
             if (!row) return;
-            const message = window.JarvisResponseProtocol?.notices?.[status];
+            let message = window.JarvisResponseProtocol?.notices?.[status];
+            // Never stack the generic partial notice under an answer
+            // that already carries a specific missing-detail note.
+            if (status === 'partial' && /Note: Live sources did not confirm/i.test(row.querySelector('.assistant-message-text')?.textContent || '')) message = '';
             const previous = row.querySelector('.assistant-message-interrupted');
             if (!message) { previous?.remove(); return; }
             const notice = previous || document.createElement('p');
@@ -13772,7 +13777,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         // Sequential search status: one monotonic phase per message
-        // (Searching… → Reading live sources… → Synthesizing… → answer,
+        // (Searching → Reading live sources → Synthesizing → answer,
         // sources below). The reducer and the minimum-display queue live
         // in app/search/research-status.mjs; rounds repeating searching
         // only update the detail line, never regress the main label.
@@ -13967,12 +13972,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return;
                 }
                 const phaseLabel = (typeof renderOptions?.overrideLabel === 'string' && renderOptions.overrideLabel.trim())
-                    ? renderOptions.overrideLabel.trim()
+                    ? renderOptions.overrideLabel.trim().replace(/(?:…|\.\.\.)$/, '')
                     : phaseName === 'reading'
-                        ? 'Reading live sources…'
+                        ? 'Reading live sources'
                         : phaseName === 'synthesizing'
-                            ? 'Synthesizing…'
-                            : 'Searching…';
+                            ? 'Synthesizing'
+                            : 'Searching';
                 const signature = 'phase-only:' + phaseName + ':' + phaseLabel;
                 bar.classList.add('is-status-only');
                 bar.classList.remove('is-logos-only');
@@ -30160,18 +30165,18 @@ function resolveThinkingPhase(message = '') {
     const raw = String(message || '').trim();
     const lower = raw.toLowerCase();
     if (/\breading\s+(live\s+)?sources?\b/i.test(lower)) {
-        return { key: 'reading', label: 'Reading live sources…' };
+        return { key: 'reading', label: 'Reading live sources' };
     }
     if (/\bsynthesiz/i.test(lower)) {
-        return { key: 'synthesizing', label: 'Synthesizing…' };
+        return { key: 'synthesizing', label: 'Synthesizing' };
     }
     if (/\b(searching\s+the\s+web)\b/i.test(lower)) {
-        return { key: 'searching', label: 'Searching…' };
+        return { key: 'searching', label: 'Searching' };
     }
     if (/\b(web search|search(?:ing)?|sources?|retriev|fetch|look(?:ing)?\s+up|checking verified|checking reliable|checking current|finding|lookup)\b/i.test(lower)) {
-        return { key: 'searching', label: 'Searching…' };
+        return { key: 'searching', label: 'Searching' };
     }
-    if (/\breconnecting\b/i.test(lower)) return { key: 'thinking', label: 'Reconnecting…' };
+    if (/\breconnecting\b/i.test(lower)) return { key: 'thinking', label: 'Reconnecting' };
     if (/\brecall/i.test(lower)) {
         return { key: 'recalling', label: 'Recalling what you said…' };
     }

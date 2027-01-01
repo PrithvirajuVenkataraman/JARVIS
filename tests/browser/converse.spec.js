@@ -947,7 +947,7 @@ test('Multi-turn web search preserves follow-up context and Converse speaks clea
         await route.fulfill({
             status: 200,
             contentType: 'text/event-stream',
-            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n`
+            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n`
         });
     });
 

@@ -38,7 +38,7 @@ export function getInteractionStateLabel(state) {
         case InteractionState.THINKING:
             return 'Analyzing...';
         case InteractionState.SEARCHING:
-            return 'Searching...';
+            return 'Searching';
         case InteractionState.GENERATING:
             return 'Generating...';
         case InteractionState.SPEAKING:

@@ -1483,7 +1483,7 @@ async function handler(req, res) {
                 }
                 const placesSearchFn = async anchoredQuery => {
                     if (streamingPlaces && !res.writableEnded) {
-                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
+                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources' });
                     }
                     // The 9s cap aborts the search work itself (via the
                     // request-signal scope every downstream fetch reads),
@@ -1659,10 +1659,10 @@ async function handler(req, res) {
                         res.setHeader('Cache-Control', 'no-cache, no-transform');
                         res.setHeader('Connection', 'keep-alive');
                         writeSse(res, 'meta', { requestId });
-                        writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
-                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
+                        writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
+                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources' });
                         if (payload.sources.length) writeSse(res, 'sources', { sources: payload.sources });
-                        writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing…' });
+                        writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing' });
                         writeSse(res, 'done', payload);
                         return res.end();
                     }
@@ -3029,9 +3029,9 @@ async function handler(req, res) {
                 // Sequential status: Reading before the sources event
                 // (which advances the UI to Synthesizing), never a jump
                 // straight from Searching to the answer.
-                writeSse(res, 'status', { state: 'SEARCHING', stage: 'reading', label: 'Reading live sources…' });
+                writeSse(res, 'status', { state: 'SEARCHING', stage: 'reading', label: 'Reading live sources' });
                 writeSse(res, 'sources', { sources: liveRag.sources });
-                writeSse(res, 'status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' });
+                writeSse(res, 'status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing' });
             }
         } else if (options?.liveSourcesEmpty) {
             liveRag = {
@@ -3040,7 +3040,7 @@ async function handler(req, res) {
             };
         } else if (requiresLiveRetrievalBeforeStream) {
             const searchStartedAt = Date.now();
-            writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+            writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
             const mediaQuery = options?.hasAttachmentContent
                 ? (streamAttachmentPolicy?.includeAttachmentText && !String(grounding?.selectedText || '').trim() && hasStreamImagesInput
                     ? await buildMediaAwareSearchQuery(options?.attachmentUserQuestion || '', grounding, images, { customGroqKey, customGeminiKey, attachmentSearchPolicy: streamAttachmentPolicy })
@@ -3073,10 +3073,10 @@ async function handler(req, res) {
             // SEARCHING → sources → THINKING skipped Reading entirely
             // and replaced Synthesizing with a generic Thinking label.
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
-                writeSse(res, 'status', { state: 'SEARCHING', stage: 'reading', label: 'Reading live sources…' });
+                writeSse(res, 'status', { state: 'SEARCHING', stage: 'reading', label: 'Reading live sources' });
                 writeSse(res, 'sources', { sources: liveRag.sources });
             }
-            writeSse(res, 'status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' });
+            writeSse(res, 'status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing' });
         }
 
         let streamedText = '';

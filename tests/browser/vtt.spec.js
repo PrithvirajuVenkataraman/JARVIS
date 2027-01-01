@@ -849,14 +849,14 @@ test('live web search shows one static status label, no favicons, and Sources on
     await page.locator('#text-input').press('Enter');
 
     // Searching: one static label, no favicons or Sources.
-    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     // Reading: still label-only even though readingUrls are known.
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading')));
-    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
@@ -893,12 +893,12 @@ test('bounded live research shows Searching Reading Synthesizing labels and Sour
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
                         sendEvent('meta', { provider: 'fixture', modelUsed: 'fixture' });
-                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
                         await advance('test:research-reading');
                         sendEvent('status', {
                             state: 'SEARCHING',
                             stage: 'reading',
-                            label: 'Reading live sources…',
+                            label: 'Reading live sources',
                             readingUrls: [
                                 { title: 'MDN Caching', domain: 'developer.mozilla.org', url: 'https://developer.mozilla.org/cache' },
                                 { title: 'Web Dev Cache', domain: 'web.dev', url: 'https://web.dev/http-cache' }
@@ -906,7 +906,7 @@ test('bounded live research shows Searching Reading Synthesizing labels and Sour
                         });
                         await advance('test:research-sources');
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
-                        sendEvent('status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing' });
                         await advance('test:research-token');
                         // First delta retires Synthesizing; Sources remain
                         // hidden until the done event completes the answer.
@@ -936,15 +936,15 @@ test('bounded live research shows Searching Reading Synthesizing labels and Sour
     await page.locator('#text-input').fill('What is the current weather in Tokyo');
     await page.locator('#text-input').press('Enter');
 
-    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
-    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await expect(page.locator('.research-source-link')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-sources')));
-    await expect(page.locator('.research-status-header').first()).toContainText('Synthesizing…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Synthesizing');
     await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     // First token: Synthesizing disappears, answer streams, and
@@ -985,7 +985,7 @@ test('bounded live research NO_SOURCES renders its label, clears the pulse and f
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
                         sendEvent('meta', { provider: 'fixture', modelUsed: 'fixture' });
-                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching' });
                         await advance('test:research-no-sources');
                         sendEvent('sources', { sources: [], provenance: 'no_sources' });
                         sendEvent('done', {
@@ -1009,7 +1009,7 @@ test('bounded live research NO_SOURCES renders its label, clears the pulse and f
     await page.evaluate(() => window.setWebSearchMode?.('force'));
     await page.locator('#text-input').fill('What is the current weather in Tokyo');
     await page.locator('#text-input').press('Enter');
-    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching');
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-no-sources')));
     await expect(page.locator('.assistant-message-text').first()).toContainText('did not return usable evidence');
     await expect(page.locator('.research-status-header').first()).toContainText('No live sources found');
@@ -1158,7 +1158,7 @@ test('Web Search Off sends the toggle verbatim and Auto permits an explicit look
         ];
         return route.fulfill({
             contentType: 'text/event-stream',
-            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'reading', label: 'Reading live sources…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources, provenance: 'web_grounded' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' })}\n\nevent: delta\ndata: ${JSON.stringify({ text: 'Top updates today [1][2].' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'Top updates today [1][2].', sources, provenance: 'web_grounded', answerStatus: 'complete', verified: true, completionStatus: 'complete' })}\n\n`
+            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'reading', label: 'Reading live sources' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources, provenance: 'web_grounded' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing' })}\n\nevent: delta\ndata: ${JSON.stringify({ text: 'Top updates today [1][2].' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'Top updates today [1][2].', sources, provenance: 'web_grounded', answerStatus: 'complete', verified: true, completionStatus: 'complete' })}\n\n`
         });
     });
     await page.evaluate(() => window.setWebSearchMode('off'));
@@ -1260,7 +1260,7 @@ test('research status is one static label with no orbiting favicons, Sources onl
         window.__statusSources = sources;
         window.renderResearchSourcesBar(row.id, sources, true, { logosOnly: true, phase: 'synthesizing' });
     });
-    await expect(page.locator('#status-layout-fixture .research-status-header')).toHaveText('Synthesizing…');
+    await expect(page.locator('#status-layout-fixture .research-status-header')).toHaveText('Synthesizing');
     await expect(page.locator('#status-layout-fixture .research-source-logo-orb')).toHaveCount(0);
     await expect(page.locator('#status-layout-fixture .sources-toggle')).toHaveCount(0);
     const overflow = await page.evaluate(() => {

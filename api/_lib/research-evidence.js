@@ -1055,10 +1055,11 @@ function publicGapDetail(requirement, countOnly) {
     if (countOnly) return 'whether the list is exhaustive';
     if (requirement.officeholder) return 'the current officeholder';
     if (requirement.careerPerson) return 'the earlier career details';
+    if (requirement.lyricist) return 'the lyricist';
     if (requirement.label) return requirement.label.toLowerCase();
     if (requirement.type === 'date') return requestedDatePrecision(requirement.query) === 'day' ? 'the exact date' : `the requested ${requestedDatePrecision(requirement.query)}`;
     if (requirement.type === 'value') return 'the requested figure';
-    if (requirement.type === 'names') return requirement.expectedCount > 1 ? 'the complete list' : 'the requested identity';
+    if (requirement.type === 'names') return requirement.expectedCount > 1 ? `all ${requirement.expectedCount} requested names` : 'the requested identity';
     if (requirement.type === 'comparison') return 'the remaining points of comparison';
     if (requirement.type === 'attribution') return 'the historical attribution';
     if (requirement.type === 'qualification') return 'the applicable conditions or exceptions';
@@ -1079,7 +1080,21 @@ export function isGenericResearchGap(gap) {
     return !label || [
         'the remaining details', 'remaining details',
         'the requested details', 'requested details',
-        'the remaining information', 'remaining information'
+        'the remaining information', 'remaining information',
+        // Placeholder labels generated from a requirement type, not a
+        // detail the user named. Publishing them ("did not confirm the
+        // requested identity") reads as a blanket disclaimer even when
+        // the answer itself identifies the subject from ample sources.
+        'the requested identity', 'requested identity',
+        'the complete list', 'complete list',
+        'the requested figure', 'requested figure',
+        'the remaining points of comparison',
+        'the historical attribution',
+        'the applicable conditions or exceptions',
+        'the current status and recent developments',
+        'the background details', 'background details',
+        'the requested work or career details',
+        'the work’s identity or attribution', "the work's identity or attribution"
     ].includes(label);
 }
 
@@ -1195,7 +1210,13 @@ export function validateResearchAnswer(data, requirements, sources) {
     const missing = requested.filter(requirement => {
         const matches = facts.filter(f => f.requirementId === requirement.id);
         if (requirement.type === 'date' && matches.length) return false;
-        if ((Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
+        // A model-reported gap cannot override validated facts that
+        // already satisfy this requirement. That mismatch produced
+        // "did not confirm the requested identity" under answers that
+        // had just identified the subject from qualifying sources.
+        const satisfied = ['names', 'date', 'value'].includes(requirement.type) && matches.length >= Math.max(1, requirement.expectedCount || 1)
+            && hasExclusiveCountSupport(requirement, matches);
+        if (!satisfied && (Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
         if (requirement.optionalUnlessAsked === true && hasRecentVerifiedNewsFact && facts.length >= 2) return false;
         const corrected = matches.find(f => f.premiseCorrection);
         if (corrected) return corrected.correctedCount === undefined || matches.filter(f => !f.premiseCorrection).length < corrected.correctedCount;
@@ -1222,7 +1243,18 @@ export function validateResearchAnswer(data, requirements, sources) {
     const gaps = missing.map(requirement => {
         const proposed = (Array.isArray(data?.gaps) ? data.gaps : []).find(g => g?.requirementId === requirement.id);
         const countOnly = requirement.exclusiveCount && facts.filter(f => f.requirementId === requirement.id).length >= requirement.expectedCount && !hasExclusiveCountSupport(requirement, facts.filter(f => f.requirementId === requirement.id));
-        return { requirementId: requirement.id, detail: cleanText(proposed?.detail) || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), publicDetail: publicGapDetail(requirement, countOnly), query: missingQuery(requirement, proposed?.query) };
+        const proposedDetail = cleanText(proposed?.detail).replace(/[.!?]+$/, '');
+        let publicDetail = publicGapDetail(requirement, countOnly);
+        // Prefer a concise model-named gap over a type placeholder:
+        // "the lyricist for Magale" is actionable, "the requested
+        // identity" is a blanket disclaimer. Long/instruction-like
+        // details stay internal.
+        if (isGenericResearchGap({ publicDetail }) && proposedDetail.length >= 4 && proposedDetail.length <= 80
+            && !/^(?:verify|identify|establish|find|determine|confirm)\b/i.test(proposedDetail)
+            && !hasRawMarkup(proposedDetail) && !/[<>{}\[\]|]|:::/.test(proposedDetail)) {
+            publicDetail = proposedDetail.charAt(0).toLowerCase() + proposedDetail.slice(1);
+        }
+        return { requirementId: requirement.id, detail: proposedDetail || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), publicDetail, explicit: Boolean(requirement.requiredExplicit || requirement.officeholder || requirement.careerPerson || ['names', 'date', 'value', 'comparison', 'attribution', 'qualification'].includes(requirement.type)), query: missingQuery(requirement, proposed?.query) };
     });
     // Publish only complete, validated spans. Free-form `answer` and segment prose
     // are drafts, not evidence: attaching a real citation cannot validate new claims.

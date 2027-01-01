@@ -441,3 +441,42 @@ test('ample qualifying sources answer confidently without blanket coverage discl
         { synthesizeText: async () => `${richFact[0].value} [1]\n\nCoverage was limited to the qualifying results.\n\n*Note: Live sources did not confirm the remaining details.*` });
     assert.doesNotMatch(fluent, /Coverage was limited|remaining details|did not confirm/);
 });
+
+test('identity placeholder note never stacks under a sufficient sourced answer', async () => {
+    const { formatVerifiedFactsMarkdown, hasSufficientCoverage, composeFluentGroundedResponse } = await import('../api/_lib/research-engine.js');
+    const { validateResearchAnswer, specificResearchGaps } = await import('../api/_lib/research-evidence.js');
+    const sources = Array.from({ length: 8 }, (_, i) => ({ id: i + 1, title: `Magale source ${i + 1}`, url: `https://example.com/magale/${i + 1}`,
+        snippet: 'Karthik Netha wrote the lyrics for Magale. Harini and Sai Abhyankkar sang Magale.' }));
+    const requirement = { id: 'r1', type: 'names', entityKind: 'person', lyricist: true, query: 'Who wrote the lyrics for Magale song?',
+        description: 'Find the lyricist of this exact track and recording.' };
+    // Model reports an identity gap even though its validated fact
+    // satisfies the requirement: facts win, no partial disclaimer.
+    const validation = validateResearchAnswer({
+        facts: [{ id: 'f1', requirementId: 'r1', value: 'Karthik Netha', sourceId: 1, quote: 'Karthik Netha wrote the lyrics for Magale.' }],
+        gaps: [{ requirementId: 'r1', detail: 'the requested identity' }]
+    }, [requirement], sources);
+    assert.equal(validation.answerStatus, 'complete');
+    assert.deepEqual(validation.gaps, []);
+    assert.doesNotMatch(validation.content, /requested identity|Still unverified/);
+
+    const facts = [{ sourceId: 1, value: 'Magale is sung by Harini and Sai Abhyankkar, with lyrics by Karthik Netha.' }];
+    const identityGap = [{ detail: 'identity', publicDetail: 'the requested identity' }];
+    assert.deepEqual(specificResearchGaps(identityGap), []);
+    assert.equal(hasSufficientCoverage({ facts, sources, gaps: identityGap }), true);
+    const answer = formatVerifiedFactsMarkdown({ facts, gaps: identityGap, answerStatus: 'partial' }, 'Magale song', sources);
+    assert.doesNotMatch(answer, /requested identity|did not confirm|Coverage was limited/);
+    const fluent = await composeFluentGroundedResponse('Magale song', { facts, gaps: identityGap, answerStatus: 'partial' }, sources,
+        { synthesizeText: async () => `${facts[0].value} [1]\n\n*Note: Live sources did not confirm the requested identity.*` });
+    assert.doesNotMatch(fluent, /requested identity|did not confirm|Coverage was limited/);
+
+    // A genuinely unmet explicit identity stays partial and names the
+    // specific missing detail instead of the placeholder.
+    const missing = validateResearchAnswer({
+        facts: [{ id: 'f1', requirementId: 'r2', value: 'Harini and Sai Abhyankkar sang Magale.', sourceId: 1, quote: 'Harini and Sai Abhyankkar sang Magale.' }],
+        gaps: [{ requirementId: 'r1', detail: 'the lyricist for Magale' }]
+    }, [requirement, { id: 'r2', type: 'explanation', query: 'Magale song', description: 'Overview' }], sources);
+    assert.equal(missing.answerStatus, 'partial');
+    assert.equal(missing.gaps[0].publicDetail, 'the lyricist');
+    assert.equal(missing.gaps[0].explicit, true);
+    assert.equal(hasSufficientCoverage({ facts, sources, gaps: missing.gaps }), false);
+});

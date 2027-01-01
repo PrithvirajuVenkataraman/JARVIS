@@ -314,7 +314,7 @@ test('saved custom instructions reach live search after reload and clearing appl
         const body = route.request().postDataJSON();
         if (!body.stream) return route.fulfill({ json: { success: true, response: 'Telescope research' } });
         requests.push(body);
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'No qualifying search results directly answered the question.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'No qualifying search results directly answered the question.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Latest orbital telescope research updates');
