@@ -1541,9 +1541,9 @@ assert.ok(
 );
 
 // Verify sections
-assert.ok(indexHtml.includes('PERSONALIZATION &amp; BEHAVIOR'), 'PERSONALIZATION & BEHAVIOR section header must exist');
-assert.ok(indexHtml.includes('TOOLS &amp; ARCHIVES'), 'TOOLS & ARCHIVES section header must exist');
-assert.ok(indexHtml.includes('SAFETY &amp; DATA'), 'SAFETY & DATA section header must exist');
+assert.ok(indexHtml.includes('Personalization &amp; behavior'), 'Personalization & behavior section header must exist');
+assert.ok(indexHtml.includes('Tools &amp; archives'), 'Tools & archives section header must exist');
+assert.ok(indexHtml.includes('Safety &amp; data'), 'Safety & data section header must exist');
 
 // Verify Saved Memories, Export Conversation, Local Storage (Emergency SOS removed)
 assert.ok(indexHtml.includes('Saved Memories'), 'Saved Memories row must exist');

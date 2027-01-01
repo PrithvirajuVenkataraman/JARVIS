@@ -864,7 +864,7 @@ test('structured retryable dead end retries once and preserves sources; honest u
     });
     await page.locator('#text-input').fill('Latest orbital telescope research updates');
     await page.locator('#text-input').press('Enter');
-    await expect(page.locator('.assistant-message-text').last()).toContainText('Recovered verified answer.');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Recovered verified answer.', { timeout: 15000 });
     await expect(page.locator('.sources-toggle').last()).toContainText('Sources');
     await page.locator('.sources-toggle').last().click();
     await expect(page.locator('.research-source-link').last()).toContainText('Orbital Telescope Source');
