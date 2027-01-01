@@ -935,12 +935,12 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
         const preferFastRewrite = wantsBrevity || heavyGeminiDegraded;
         let modelText = null;
         const startedAt = Date.now();
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
             const remainingMs = presentationMs - (Date.now() - startedAt);
             if (remainingMs <= 1800 || options.signal?.aborted) break;
             if (!synthesizeFn && presentationLedger && presentationLedger.calls >= presentationLedger.maxCalls) break;
-            const attemptMs = attempt === 0 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.62))) : remainingMs;
-            const attemptSystem = attempt === 0 ? system : `${system}\n\nThe previous draft was unavailable or failed grounding verification. Summarize again from the evidence pack and verified facts only. Cite every factual claim with its sourceId, preserve names/dates/numbers exactly, attribute social posts, and do not paste scraped fragments.`;
+            const attemptMs = attempt === 0 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.5))) : attempt === 1 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.3))) : remainingMs;
+            const attemptSystem = attempt === 0 ? system : `${system}\n\nThe previous draft was unavailable or failed grounding verification. Summarize again using verified facts as the only claims. Each factual sentence must closely paraphrase a verified fact and end with [sourceId] before the period. Preserve names/dates/numbers exactly, attribute social posts, and do not paste scraped fragments.`;
             const attemptPrompt = attempt === 0 ? prompt : JSON.stringify({ ...data, task: 'summarize', retry: true, ...(history.length ? { conversationHistory: history } : {}) });
             modelText = await bounded(signal => (synthesizeFn
                 ? synthesizeFn({ system: attemptSystem, prompt: attemptPrompt, signal })

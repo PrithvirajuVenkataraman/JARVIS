@@ -3,7 +3,7 @@ import { requestedResearchSource, matchesRequestedResearchSource } from './resea
 import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel } from './hybrid-reranker.js';
 import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
 
-export const LIVE_SEARCH_ANSWER_RULES = `Summarize the scraped evidence for the user's prompt. Answer only from the evidence pack and verified facts provided; never add facts from memory. Social-media posts are weak evidence: attribute them as posts and do not treat an uncorroborated social claim as established fact.
+export const LIVE_SEARCH_ANSWER_RULES = `Summarize the scraped evidence for the user's prompt. Verified facts are the only claim authority: every factual sentence must be a close paraphrase of one or more verified facts, with its [sourceId] citation immediately before the sentence-final period. Use the evidence pack only to understand context and wording; never introduce a claim that appears only in the evidence pack. Never add facts from memory. Social-media posts are weak evidence: attribute them as posts and do not treat an uncorroborated social claim as established fact.
 
 Selecting sources
 - Use only results that directly answer the question.
@@ -150,7 +150,7 @@ export function liveSearchPresentationData(question, facts, sources, options = {
     }).filter(item => item.text);
     return {
         task: 'summarize',
-        instruction: 'Summarize the evidence pack to answer the user prompt in your own words. Use only supported claims, cite every factual claim, and do not paste social-media posts or scraped fragments as the answer.',
+        instruction: 'Summarize the evidence pack to answer the user prompt in your own words. Every factual sentence must paraphrase verifiedFacts only and end with its [sourceId] citation before the period. Do not paste social-media posts or scraped fragments as the answer.',
         current_date: currentDate,
         userPrompt: question,
         question,
