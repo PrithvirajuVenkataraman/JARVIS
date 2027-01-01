@@ -250,8 +250,8 @@ test('remote research: token alias, error and NO_SOURCES terminal order', async 
         },
         uiCallbacks: {}
     }, helpers);
-    assert.deepEqual(controller.transitions, ['SEARCHING', 'NO_SOURCES', 'COMPLETE'],
-        'NO_SOURCES renders before COMPLETE');
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'SEARCHING', 'NO_SOURCES', 'COMPLETE'],
+        'unavailable retries once, then NO_SOURCES renders before COMPLETE');
     assert.equal(result.provenance, 'no_sources');
 
     controller = makeController();
@@ -260,8 +260,8 @@ test('remote research: token alias, error and NO_SOURCES terminal order', async 
         researchStreamFn: async ({ onEvent }) => { onEvent('error', { message: 'boom' }); },
         uiCallbacks: {}
     }, helpers);
-    assert.deepEqual(controller.transitions, ['SEARCHING', 'NO_SOURCES', 'COMPLETE'],
-        'stream error terminates cleanly instead of leaving the pulse');
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'SEARCHING', 'NO_SOURCES', 'COMPLETE'],
+        'stream error retries once, then terminates cleanly instead of leaving the pulse');
     assert.equal(result.answerStatus, 'unavailable');
 });
 

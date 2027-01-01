@@ -2489,6 +2489,10 @@ async function handler(req, res) {
                 action: null,
                 provider: 'server_fallback',
                 modelUsed: 'none',
+                answerStatus: 'unavailable',
+                completionStatus: 'unavailable',
+                retryable: true,
+                failureCode: 'service_error',
                 error: {
                     code: 'service_error',
                     message: 'The AI service hit a recoverable server error. Please try again in a moment.'
@@ -3371,6 +3375,7 @@ async function handler(req, res) {
                             ? 'I checked live web sources for this, and the retrieved links are shown below, but I could not synthesize a verified answer right now. Please try again in a moment.'
                             : 'I tried checking live web sources for this, but could not retrieve verifiable results right now. Please try again in a moment.';
                         streamedText = finalText;
+                        autoEscalatedFactual = { ...(factualResult || {}), answerStatus: 'unavailable', retryable: true, failureCode: 'research_unavailable' };
                         if (Array.isArray(factualResult?.sources) && factualResult.sources.length > 0) {
                             liveRag = { sources: factualResult.sources, ragText: 'verified' };
                             writeSse(res, 'sources', { sources: factualResult.sources });
@@ -3448,6 +3453,8 @@ async function handler(req, res) {
                 verified: autoEscalatedFactual ? Boolean(autoEscalatedFactual.verified) : false,
                 verificationScope: autoEscalatedFactual ? (autoEscalatedFactual.verificationScope || 'retrieved_passages') : 'none',
                 answerStatus: autoEscalatedFactual?.answerStatus || undefined,
+                retryable: autoEscalatedFactual?.retryable === true ? true : undefined,
+                failureCode: autoEscalatedFactual?.failureCode || undefined,
                 provenance: autoEscalatedFactual ? (autoEscalatedFactual.provenance || 'web_grounded') : (streamImages?.length ? 'supplied_material' : 'model_knowledge'),
                 modelUsed: autoEscalatedFactual?.modelUsed || streamResult.modelUsed,
                 upstreamAttempts: streamResult.upstreamAttempts, quotaDisclosure: streamResult.quotaDisclosure || undefined,

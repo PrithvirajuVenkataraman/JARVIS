@@ -9,7 +9,7 @@ import * as JarvisChatMotion from './chat-motion.js';
 import * as JarvisClarification from './conversational-clarification.js';
 import { createResponseStream } from './response-stream.js';
 import { createSseDecoder } from './sse-decoder.js';
-import { COMPLETION_NOTICES, classifyCompletion, publicCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout } from './response-completion.js';
+import { COMPLETION_NOTICES, classifyCompletion, publicCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, isRetryableTerminalPayload, isUsableRecoveryPayload } from './response-completion.js';
 import { CATEGORIES, qualityMetadata } from './quality-policy.js';
 import { reportRenderFailure } from './math-renderer.js';
 import * as JarvisPersistence from './persistence-controller.js';
@@ -36,7 +36,7 @@ window.JarvisModelLogo = modelLogo;
 window.JarvisSpeechEngine = JarvisSpeechEngine;
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisContext, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
-window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, notices: COMPLETION_NOTICES };
+window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, isRetryableTerminalPayload, isUsableRecoveryPayload, notices: COMPLETION_NOTICES };
 window.JarvisChatMotion = JarvisChatMotion;
 window.JarvisClarification = JarvisClarification;
 const responseStreams = new WeakMap();

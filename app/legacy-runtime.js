@@ -4716,34 +4716,69 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     let data = null;
     let requestPayload = null;
     let recoveryAttempted = false;
-    // One bounded recovery for an empty stream or an explicitly interrupted
-    // partial answer. Do not replace existing text unless recovery completes.
-    const retryStreamOnce = async (error, partial = null) => {
+    // One bounded recovery for an empty stream, an explicitly interrupted
+    // partial answer, or a completed-but-unavailable live-search payload
+    // ("please retry" as a done answer, not an error). Do not replace
+    // existing text unless recovery returns a usable answer; a second
+    // unavailable payload is a failed recovery, never a success.
+    const retryStreamOnce = async (error, partial = null, terminalPayload = null) => {
+        const protocol = window.JarvisResponseProtocol;
+        const terminalRecovery = Boolean(terminalPayload
+            && protocol.isRetryableTerminalPayload?.(terminalPayload, controller.signal));
         if (recoveryAttempted || requestOptions?.stream !== true || !requestPayload || !latencyTrace.apiStartedAt
-            || (!partial && String(data?.response || data?.text || '').trim())
-            || !window.JarvisResponseProtocol.shouldRecoverEmptyStream(error, controller.signal)) return null;
-        const recoveryTimeout = window.JarvisResponseProtocol.streamRecoveryTimeout(requestPayload,
+            || requestPayload.voiceMode === true
+            || (Array.isArray(requestPayload.images) && requestPayload.images.length > 0)
+            || (!partial && !terminalRecovery && String(data?.response || data?.text || '').trim())
+            || (!terminalRecovery && !protocol.shouldRecoverEmptyStream(error, controller.signal))) return null;
+        const recoveryTimeout = protocol.streamRecoveryTimeout(requestPayload,
             Math.max(0, performance.now() - latencyTrace.apiStartedAt),
             Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined);
         if (!recoveryTimeout) return null;
         recoveryAttempted = true;
-        const recoveryMessageId = String(partial?.assistantMessageId || error?.assistantMessageId || '').trim();
+        const recoveryMessageId = String(partial?.assistantMessageId || terminalPayload?.assistantMessageId || error?.assistantMessageId || '').trim();
         const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
+        const restoreTerminal = () => {
+            if (!terminalRecovery || !recoveryMessageId) return;
+            updateStreamingAssistantMessage(recoveryMessageId,
+                String(terminalPayload.response || terminalPayload.content || terminalPayload.text || ''), {
+                    userMessage: normalizedUserMessage, streaming: false, canonical: true,
+                    completionStatus: terminalPayload.completionStatus || protocol.publicCompletion(terminalPayload),
+                    answerStatus: terminalPayload.answerStatus,
+                    sources: Array.isArray(terminalPayload.sources) ? terminalPayload.sources : [],
+                    modelUsed: terminalPayload.modelUsed || '', provider: terminalPayload.provider || ''
+                });
+        };
         noteComposerProgress(recoveryTimeout + 6000);
         if (recoveryMessageId && typeof finishResearchStatus === 'function') finishResearchStatus(recoveryMessageId, 'clear', []);
+        if (terminalRecovery && recoveryMessageId) {
+            // The dead-end text and its Sources retire while recovery
+            // runs; Sources reappear only under the recovered answer,
+            // or under the restored terminal answer if recovery fails.
+            updateStreamingAssistantMessage(recoveryMessageId, '', {
+                userMessage: normalizedUserMessage, streaming: true, reset: true, sources: []
+            });
+        }
         showThinkingIndicator('Reconnecting…');
         const progress = setInterval(() => noteComposerProgress(), 5000);
         try {
+            // Brief backoff: the first attempt just exhausted its model
+            // sweep, so an instant re-request mostly re-hits busy models.
+            await new Promise(resolve => setTimeout(resolve, 800));
+            if (controller.signal.aborted) { restoreTerminal(); return null; }
             const directRes = await window.JarvisApi.postJson(
                 (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
                 { ...requestPayload, stream: false },
                 { signal: controller.signal, timeoutMs: recoveryTimeout }
             );
-            if (controller.signal.aborted) return null;
-            const directText = String(directRes?.response || directRes?.text || '').trim();
+            if (controller.signal.aborted) { restoreTerminal(); return null; }
+            const directText = String(directRes?.response || directRes?.content || directRes?.text || '').trim();
             const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
-            const completionStatus = window.JarvisResponseProtocol.publicCompletion(directRes);
-            if (!cleanDirect || (partial && completionStatus !== 'complete')) return null;
+            const completionStatus = protocol.publicCompletion(directRes);
+            const usable = protocol.isUsableRecoveryPayload
+                ? protocol.isUsableRecoveryPayload({ ...directRes, response: cleanDirect },
+                    { requireComplete: Boolean(partial) && !terminalRecovery })
+                : Boolean(cleanDirect && (!partial || completionStatus === 'complete'));
+            if (!usable) { restoreTerminal(); return null; }
             if (recoveryRow) {
                 recoveryRow.__fallbackActive = true;
                 recoveryRow.__fallbackCompleted = true;
@@ -4752,9 +4787,17 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             return {
                 ...directRes, response: cleanDirect, text: cleanDirect, completionStatus,
                 assistantMessageId: recoveryMessageId, streamedToChat: false,
+                recoveredFromTerminal: terminalRecovery || undefined,
                 intent: directRes?.intent || requestOptions?.intent || 'chat'
             };
         } catch (directErr) {
+            if (terminalRecovery || partial) {
+                // Preserve the answer already on screen (partial or the
+                // terminal sources) instead of swapping in a new error.
+                restoreTerminal();
+                console.warn('[askGeminiAI] Bounded recovery failed, preserving prior answer:', directErr?.code || directErr?.name);
+                return null;
+            }
             if (directErr && typeof directErr === 'object') {
                 directErr.assistantMessageId = recoveryMessageId;
                 if (directErr.code === 'request_timeout') directErr.code = 'timeout';
@@ -5060,6 +5103,16 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         if (data?.partialRecovery && ['interrupted', 'timeout'].includes(data.completionStatus)) {
             const failure = { code: data.completionStatus === 'timeout' ? 'timeout' : 'incomplete_response', assistantMessageId: data.assistantMessageId };
             const recovered = await retryStreamOnce(failure, data).catch(() => null);
+            if (recovered) return recovered;
+            return data;
+        }
+        if (requestOptions?.stream === true
+            && window.JarvisResponseProtocol.isRetryableTerminalPayload?.(data, controller.signal)) {
+            // Live search finished as a dead end ("please retry" done
+            // payload). Retry once automatically, bounded by the turn
+            // budget, before that text is ever the final answer.
+            const failure = { code: 'service_unavailable', assistantMessageId: data.assistantMessageId };
+            const recovered = await retryStreamOnce(failure, null, data).catch(() => null);
             if (recovered) return recovered;
             return data;
         }

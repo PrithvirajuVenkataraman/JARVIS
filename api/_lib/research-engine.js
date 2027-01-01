@@ -2382,6 +2382,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             success: true,
             content,
             answerStatus,
+            // Structured dead-end signal: the client retries once
+            // automatically instead of leaving "please retry" as the
+            // final answer. Partial/complete answers are not retryable.
+            retryable: answerStatus === 'unavailable' && !scope.signal.aborted,
+            failureCode: answerStatus === 'unavailable' ? 'research_unavailable' : undefined,
             verified,
             verificationScope: 'retrieved_passages',
             results: finalSources,

@@ -106,80 +106,133 @@ export async function executeRemoteResearch(controller, options, helpers) {
         };
         controller._resolveExecution = result => { if (!settled) { settled = true; clearTimeout(deadlineTimer); resolve(result); } };
         if (!String(query || '').trim()) { finish({ success: false, provenance: provenanceModes.NO_SOURCES, sources: [] }); return; }
+        const totalTimeoutMs = options.timeoutMs || REMOTE_RESEARCH_TIMEOUT_MS;
         deadlineTimer = setTimeout(() => {
             finish({ answerStatus: controller.streamedText.trim() ? 'partial' : 'unavailable', verified: false,
                 content: controller.streamedText.trim() || 'Live research exceeded its deadline. Please try again.',
                 provenance: controller.sources.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES });
             controller.searchAbortController.abort('research_deadline');
-        }, options.timeoutMs || REMOTE_RESEARCH_TIMEOUT_MS);
+        }, totalTimeoutMs);
         controller.timers?.push(deadlineTimer);
-        (async () => researchStreamFn({
-            query, userText, context, signal: controller.searchAbortController.signal,
-            skipCache: true,
-            forceLive: true,
-            timeoutMs: REMOTE_RESEARCH_TIMEOUT_MS,
-            onEvent: (event, data) => {
-                if (settled || controller.isTerminal) return;
-                if (event === 'status') {
-                    if (controller.streamedText) return;
-                    // Preserve the engine's phase: reading must not collapse
-                    // to SEARCHING or the UI can never sequence
-                    // Searching → Reading live sources → answer.
-                    const nextState = data.status === 'synthesizing'
-                        ? states.SOURCE_GROUNDED_SYNTHESIS
-                        : data.status === 'reading'
-                            ? (states.READING || states.SEARCHING)
-                            : states.SEARCHING;
-                    controller.transition(nextState, { ...data }, uiCallbacks);
-                } else if (event === 'entity') {
-                    if (data?.entity) {
-                        controller.entity = data.entity;
-                        controller.notableWorks = data.notableWorks || [];
-                        uiCallbacks.onEntityResolved?.({ entity: data.entity, notableWorks: data.notableWorks || [], assistantMessageId });
-                    }
-                } else if (event === 'sources') {
-                    controller.sources = readSources(data.sources);
-                    if (data.entity) {
-                        controller.entity = data.entity;
-                        controller.notableWorks = data.notableWorks || [];
-                    }
-                    controller.telemetry.t_sources_rendered = performance.now();
-                    uiCallbacks.onSourcesValidated?.({ sources: controller.sources, entity: controller.entity, notableWorks: controller.notableWorks, turnId: controller.turnId, assistantMessageId, provenance: controller.sources.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES });
-                } else if (event === 'token') {
-                    // Server contract is { token }; accept delta/text aliases
-                    // defensively so a fixture or provider variant cannot
-                    // silently swallow the first token (and its logo hold).
-                    const tokenText = String(data?.token ?? data?.delta ?? data?.text ?? '');
-                    if (!tokenText) return;
-                    controller.streamedText += tokenText;
-                    if (!controller.telemetry.t_first_token) controller.telemetry.t_first_token = performance.now();
-                    uiCallbacks.onToken?.({ token: tokenText, streamedText: controller.streamedText, sources: controller.sources, turnId: controller.turnId });
-                } else if (event === 'error') {
-                    const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
-                    controller.telemetry.searchError = String(data?.message || data?.error?.message || 'Live research failed.');
-                    finish({
-                        success: Boolean(preservedText),
-                        answerStatus: preservedText ? 'partial' : 'unavailable',
-                        verified: false,
-                        failureReason: controller.telemetry.searchError,
-                        content: preservedText || 'Live research could not finish. Please try again.',
-                        provenance: preservedText && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
-                    });
-                } else if (event === 'done') finish(data);
+        // One automatic retry when live research ends unavailable or in
+        // error with enough of the original deadline left. A preserved
+        // partial answer is never retried away; quota/policy/credential
+        // failures stay terminal. Sources from the first attempt are
+        // restored if the retry produces none.
+        let attempts = 0;
+        let preservedSources = [];
+        const remainingMs = () => totalTimeoutMs - (performance.now() - start);
+        const retryableResult = result => {
+            if (attempts >= 2 || settled || controller.isTerminal
+                || controller.searchAbortController.signal.aborted) return false;
+            if (remainingMs() < 8000) return false;
+            const code = String(result?.code || result?.error?.code || result?.failureCode || '').toLowerCase();
+            if (['quota_exhausted', 'rate_limited', 'missing_credentials', 'dlp_violation',
+                'safety', 'context_exceeded', 'request_too_large'].includes(code)) return false;
+            if (result?.retryable === false || result?.clarification) return false;
+            if (result?.retryable === true) return true;
+            return String(result?.answerStatus || '').toLowerCase() === 'unavailable'
+                && String(result?.provenance || '').toLowerCase() !== 'evidence_policy';
+        };
+        const finishOrRetry = result => {
+            if (settled || controller.isTerminal) return;
+            const normalized = result && typeof result === 'object' ? result : {};
+            if (retryableResult(normalized)) {
+                preservedSources = Array.isArray(normalized.sources) && normalized.sources.length
+                    ? readSources(normalized.sources) : controller.sources;
+                controller.telemetry.researchRetry = attempts;
+                controller.streamedText = '';
+                controller.sources = [];
+                controller.transition(states.SEARCHING, { retry: true }, uiCallbacks);
+                setTimeout(runAttempt, 600);
+                return;
             }
-        }))().then(finish).catch(error => {
-            if (controller.isTerminal || settled) return;
-            controller.telemetry.searchError = error.message;
-            const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
-            const hasPreserved = Boolean(preservedText);
-            finish({
-                success: hasPreserved,
-                answerStatus: hasPreserved ? 'partial' : 'unavailable',
-                verified: false,
-                failureReason: error.message,
-                content: preservedText || 'Live research could not finish. Please try again.',
-                provenance: hasPreserved && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
+            if ((!Array.isArray(normalized.sources) || !normalized.sources.length) && preservedSources.length
+                && String(normalized.answerStatus || '').toLowerCase() === 'unavailable') {
+                finish({ ...normalized, sources: preservedSources });
+                return;
+            }
+            finish(normalized);
+        };
+        const runAttempt = () => {
+            if (settled || controller.isTerminal) return;
+            attempts += 1;
+            const attemptId = attempts;
+            let handled = false;
+            const settleAttempt = result => {
+                if (handled || attemptId !== attempts) return;
+                handled = true;
+                finishOrRetry(result);
+            };
+            (async () => researchStreamFn({
+                query, userText, context, signal: controller.searchAbortController.signal,
+                skipCache: true,
+                forceLive: true,
+                timeoutMs: Math.max(1000, Math.min(REMOTE_RESEARCH_TIMEOUT_MS, remainingMs())),
+                onEvent: (event, data) => {
+                    if (settled || controller.isTerminal || attemptId !== attempts) return;
+                    if (event === 'status') {
+                        if (controller.streamedText) return;
+                        const nextState = data.status === 'synthesizing'
+                            ? states.SOURCE_GROUNDED_SYNTHESIS
+                            : data.status === 'reading'
+                                ? (states.READING || states.SEARCHING)
+                                : states.SEARCHING;
+                        controller.transition(nextState, { ...data }, uiCallbacks);
+                    } else if (event === 'entity') {
+                        if (data?.entity) {
+                            controller.entity = data.entity;
+                            controller.notableWorks = data.notableWorks || [];
+                            uiCallbacks.onEntityResolved?.({ entity: data.entity, notableWorks: data.notableWorks || [], assistantMessageId });
+                        }
+                    } else if (event === 'sources') {
+                        controller.sources = readSources(data.sources);
+                        if (data.entity) {
+                            controller.entity = data.entity;
+                            controller.notableWorks = data.notableWorks || [];
+                        }
+                        controller.telemetry.t_sources_rendered = performance.now();
+                        uiCallbacks.onSourcesValidated?.({ sources: controller.sources, entity: controller.entity, notableWorks: controller.notableWorks, turnId: controller.turnId, assistantMessageId, provenance: controller.sources.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES });
+                    } else if (event === 'token') {
+                        const tokenText = String(data?.token ?? data?.delta ?? data?.text ?? '');
+                        if (!tokenText) return;
+                        controller.streamedText += tokenText;
+                        if (!controller.telemetry.t_first_token) controller.telemetry.t_first_token = performance.now();
+                        uiCallbacks.onToken?.({ token: tokenText, streamedText: controller.streamedText, sources: controller.sources, turnId: controller.turnId });
+                    } else if (event === 'error') {
+                        const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
+                        controller.telemetry.searchError = String(data?.message || data?.error?.message || 'Live research failed.');
+                        settleAttempt({
+                            success: Boolean(preservedText),
+                            answerStatus: preservedText ? 'partial' : 'unavailable',
+                            verified: false,
+                            code: data?.code || data?.error?.code || 'service_error',
+                            retryable: preservedText ? false : undefined,
+                            failureReason: controller.telemetry.searchError,
+                            content: preservedText || 'Live research could not finish. Please try again.',
+                            sources: controller.sources,
+                            provenance: preservedText && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
+                        });
+                    } else if (event === 'done') settleAttempt(data);
+                }
+            }))().then(result => settleAttempt(result)).catch(error => {
+                if (controller.isTerminal || settled || handled) return;
+                controller.telemetry.searchError = error.message;
+                const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
+                const hasPreserved = Boolean(preservedText);
+                settleAttempt({
+                    success: hasPreserved,
+                    answerStatus: hasPreserved ? 'partial' : 'unavailable',
+                    verified: false,
+                    code: error?.code || 'service_error',
+                    retryable: hasPreserved ? false : undefined,
+                    failureReason: error.message,
+                    content: preservedText || 'Live research could not finish. Please try again.',
+                    sources: controller.sources,
+                    provenance: hasPreserved && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
+                });
             });
-        });
+        };
+        runAttempt();
     });
 }

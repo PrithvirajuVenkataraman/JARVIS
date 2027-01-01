@@ -26,3 +26,52 @@ test('recovery is bounded by the original turn budget and has time for generatio
     assert.equal(streamRecoveryTimeout({webMode:'auto'}, 112000), 0);
     assert.equal(streamRecoveryTimeout({webMode:'off'}, 1000, 8000), 7000);
 });
+
+import { isRetryableTerminalPayload, isUsableRecoveryPayload } from '../app/response-completion.js';
+
+test('service_error stream failures are recoverable, quota and policy are not', () => {
+    assert.equal(shouldRecoverEmptyStream({ code: 'service_error' }), true);
+    assert.equal(shouldRecoverEmptyStream({ code: 'provider_error' }), true);
+    assert.equal(shouldRecoverEmptyStream({ code: 'rate_limited', status: 429 }), false);
+});
+
+test('completed unavailable live-search payloads earn one automatic recovery', () => {
+    assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', retryable: true,
+        response: 'I found 3 sources, but the answer service is temporarily unavailable. Please retry in a moment.',
+        sources: [{ id: 1 }] }), true);
+    assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', provenance: 'synthesis_fallback',
+        response: 'Please try again in a moment.' }), true);
+    assert.equal(isRetryableTerminalPayload({ intent: 'service_error', code: 'service_error',
+        response: 'The AI service hit a recoverable server error. Please try again in a moment.' }), true);
+    assert.equal(isRetryableTerminalPayload({ completionStatus: 'unavailable',
+        response: 'The AI service is temporarily unavailable. Please retry your message shortly.' }), true);
+});
+
+test('quota, policy, clarification, location and web-off payloads stay terminal', () => {
+    for (const payload of [
+        { answerStatus: 'unavailable', code: 'quota_exhausted', response: 'Please try again after it resets.' },
+        { answerStatus: 'unavailable', code: 'rate_limited', response: 'Please try again shortly.' },
+        { answerStatus: 'unavailable', retryable: false, provider: 'evidence_policy', provenance: 'no_sources',
+            response: 'Enable Web search or attach a reliable source.' },
+        { answerStatus: 'clarification', clarification: { id: 'c1' }, response: 'Which one?' },
+        { answerStatus: 'unavailable', needsLocation: true, response: 'Where are you?' },
+        { answerStatus: 'partial', response: 'A sourced partial answer. [1]', sources: [{ id: 1 }] },
+        { answerStatus: 'complete', response: 'A complete sourced answer. [1]', sources: [{ id: 1 }] },
+        { guardrailBlocked: true, response: 'Blocked.' }
+    ]) assert.equal(isRetryableTerminalPayload(payload), false, JSON.stringify(payload));
+    assert.equal(isRetryableTerminalPayload({ answerStatus: 'unavailable', retryable: true }, AbortSignal.abort()), false);
+});
+
+test('a second please-retry payload is never a usable recovery', () => {
+    assert.equal(isUsableRecoveryPayload({ answerStatus: 'unavailable', retryable: true,
+        response: 'Please try again in a moment.' }), false);
+    assert.equal(isUsableRecoveryPayload({ intent: 'service_error',
+        response: 'The AI service hit a recoverable server error. Please try again in a moment.' }), false);
+    assert.equal(isUsableRecoveryPayload({ code: 'quota_exhausted', response: 'Please try again after it resets.' }), false);
+    assert.equal(isUsableRecoveryPayload({ answerStatus: 'partial', response: 'Recovered sourced answer. [1]',
+        sources: [{ id: 1 }] }), true);
+    assert.equal(isUsableRecoveryPayload({ answerStatus: 'partial', response: 'Recovered sourced answer. [1]' },
+        { requireComplete: true }), false);
+    assert.equal(isUsableRecoveryPayload({ response: 'Recovered complete answer.' }, { requireComplete: true }), true);
+    assert.equal(isUsableRecoveryPayload({ response: '   ' }), false);
+});

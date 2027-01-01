@@ -91,3 +91,77 @@ test('explicit incomplete research completion retains source evidence and settle
     assert.equal(final.sources.length, 1);
     assert.match(final.content, /incomplete finding/);
 });
+
+test('remote research retries once after an unavailable done payload, then completes', async () => {
+    const controller = new BoundedLiveResearchController();
+    let calls = 0;
+    let completions = 0;
+    const sources = [{ id: 1, title: 'Telescope research findings', url: 'https://science.example.org/research', snippet: 'Telescope research findings describe improved measurement techniques.' }];
+    const result = await within(controller.execute({ query: 'Telescope research findings', timeoutMs: 20000,
+        researchStreamFn: async ({ onEvent }) => {
+            calls += 1;
+            if (calls === 1) {
+                onEvent('sources', { sources });
+                onEvent('done', { content: 'I found 1 source, but the answer service is temporarily unavailable. Please retry in a moment.',
+                    sources, answerStatus: 'unavailable', retryable: true, provenance: 'synthesis_fallback' });
+                return new Promise(() => {});
+            }
+            onEvent('sources', { sources });
+            onEvent('done', { content: 'A recovered supported finding. [1]', sources, answerStatus: 'complete', verified: true, provenance: 'web_grounded' });
+            return new Promise(() => {});
+        }, uiCallbacks: { onComplete() { completions++; } } }), 5000);
+    assert.equal(calls, 2);
+    assert.equal(completions, 1);
+    assert.equal(result.answerStatus, 'complete');
+    assert.match(result.content, /recovered supported finding/);
+    assert.equal(result.sources.length, 1);
+});
+
+test('remote research retries once after a stream error with no partial answer', async () => {
+    const controller = new BoundedLiveResearchController();
+    let calls = 0;
+    const result = await within(controller.execute({ query: 'Telescope research findings', timeoutMs: 20000,
+        researchStreamFn: async ({ onEvent }) => {
+            calls += 1;
+            if (calls === 1) {
+                onEvent('error', { code: 'service_error', message: 'The AI service hit a recoverable server error. Please try again in a moment.' });
+                return new Promise(() => {});
+            }
+            onEvent('done', { content: 'Recovered after the error.', sources: [], answerStatus: 'partial', provenance: 'web_grounded' });
+            return new Promise(() => {});
+        } }), 5000);
+    assert.equal(calls, 2);
+    assert.match(result.content, /Recovered after the error/);
+});
+
+test('remote research does not retry quota failures and preserves sources after a failed retry', async () => {
+    const quotaController = new BoundedLiveResearchController();
+    let quotaCalls = 0;
+    const quota = await within(quotaController.execute({ query: 'Telescope research findings', timeoutMs: 20000,
+        researchStreamFn: async ({ onEvent }) => {
+            quotaCalls += 1;
+            onEvent('done', { content: 'The available free-tier provider quota is exhausted. Please try again after it resets.',
+                sources: [], answerStatus: 'unavailable', code: 'quota_exhausted' });
+            return new Promise(() => {});
+        } }), 5000);
+    assert.equal(quotaCalls, 1);
+    assert.equal(quota.answerStatus, 'unavailable');
+
+    const controller = new BoundedLiveResearchController();
+    let calls = 0;
+    const sources = [{ id: 1, title: 'Telescope research findings', url: 'https://science.example.org/research', snippet: 'Telescope research findings describe improved measurement techniques.' }];
+    const result = await within(controller.execute({ query: 'Telescope research findings', timeoutMs: 20000,
+        researchStreamFn: async ({ onEvent }) => {
+            calls += 1;
+            if (calls === 1) {
+                onEvent('sources', { sources });
+                onEvent('done', { content: 'Please retry in a moment.', sources, answerStatus: 'unavailable', retryable: true });
+            } else {
+                onEvent('error', { code: 'service_error', message: 'Still unavailable. Please try again.' });
+            }
+            return new Promise(() => {});
+        } }), 5000);
+    assert.equal(calls, 2);
+    assert.equal(result.answerStatus, 'unavailable');
+    assert.equal(result.sources.length, 1, 'first-attempt sources survive a failed retry');
+});
