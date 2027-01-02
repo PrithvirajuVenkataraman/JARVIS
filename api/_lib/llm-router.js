@@ -148,13 +148,21 @@ export function shouldBypassRouter(message = '', options = {}) {
     return { bypass: false, reason: '' };
 }
 
-function isCoolingDown(key) {
+function cooldownUntil(key) {
     const until = routerCooldowns.get(key) || 0;
     if (until <= Date.now()) {
         routerCooldowns.delete(key);
-        return false;
+        return 0;
     }
-    return true;
+    return until;
+}
+
+
+export function noteRouterProviderFailure(provider, status, ttlMs) {
+    if (!provider?.name || !provider?.key) return;
+    if (status === 429) setCooldown(`provider:${provider.name}:${provider.key.slice(0, 8)}`, ttlMs || 60_000);
+    else if (status === 404 || status === 410) setCooldown(`model:${provider.name}:${provider.model}`, 10 * 60_000);
+    else if (status >= 500) setCooldown(`model:${provider.name}:${provider.model}`, 60_000);
 }
 
 function setCooldown(key, ms) {
@@ -166,12 +174,8 @@ function setCooldown(key, ms) {
     routerCooldowns.set(key, Date.now() + ms);
 }
 
-export function resolveRouterProviders(options = {}) {
+export function resolveRouterProviderState(options = {}) {
     const geminiKey = String(options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
-    // One model per provider was a dead end: a 404/429 on that single
-    // model left the semantic router with no sweep. Each provider gets
-    // a primary and an alternate model, interleaved so the other
-    // provider is tried before either provider's alternate.
     const groqModels = [...new Set([
         String(process.env.JARVIS_ROUTER_GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
         'openai/gpt-oss-120b'
@@ -180,23 +184,30 @@ export function resolveRouterProviders(options = {}) {
         String(process.env.JARVIS_ROUTER_GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
         'gemini-3.6-flash'
     ].filter(Boolean))];
-    const groqKeys = groqApiKeys(options.customGroqKey)
-        .filter(key => !isCoolingDown(`provider:groq:${key.slice(0, 8)}`));
-    const groqLanes = groqModels.flatMap((model, modelIndex) => isCoolingDown(`model:groq:${model}`)
-        ? []
-        // Alternate model on the first key only; extra keys retry the primary.
-        : (modelIndex === 0 ? groqKeys : groqKeys.slice(0, 1))
-            .map(key => ({ name: 'groq', key, model })));
-    const geminiLanes = geminiKey && !isCoolingDown(`provider:gemini:${geminiKey.slice(0, 8)}`)
-        ? geminiModels.filter(model => !isCoolingDown(`model:gemini:${model}`))
-            .map(model => ({ name: 'gemini', key: geminiKey, model }))
-        : [];
+    const groqKeys = groqApiKeys(options.customGroqKey);
+    const lane = (name, key, model) => ({
+        name, key, model,
+        cooldownUntil: Math.max(
+            cooldownUntil(`provider:${name}:${key.slice(0, 8)}`),
+            cooldownUntil(`model:${name}:${model}`)
+        )
+    });
+    const groqLanes = groqModels.flatMap((model, modelIndex) =>
+        (modelIndex === 0 ? groqKeys : groqKeys.slice(0, 1)).map(key => lane('groq', key, model)));
+    const geminiLanes = geminiKey ? geminiModels.map(model => lane('gemini', geminiKey, model)) : [];
     const lanes = options.preferGemini ? [geminiLanes, groqLanes] : [groqLanes, geminiLanes];
-    const providers = [];
-    for (let index = 0; lanes.some(lane => index < lane.length); index++) {
-        for (const lane of lanes) if (lane[index]) providers.push(lane[index]);
+    const configured = [];
+    for (let index = 0; lanes.some(l => index < l.length); index++) {
+        for (const l of lanes) if (l[index]) configured.push(l[index]);
     }
-    return providers;
+    const available = configured.filter(l => !l.cooldownUntil);
+    const cooling = configured.filter(l => l.cooldownUntil)
+        .sort((a, b) => a.cooldownUntil - b.cooldownUntil);
+    return { configured, available, cooling, earliestCooldownUntil: cooling[0]?.cooldownUntil || 0 };
+}
+
+export function resolveRouterProviders(options = {}) {
+    return resolveRouterProviderState(options).available;
 }
 
 function cleanText(value, maxLen = 600) {
@@ -1089,13 +1100,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
         });
 
         if (!response.ok) {
-            if (response.status === 429) {
-                setCooldown(`provider:${provider.name}:${provider.key.slice(0, 8)}`, 60_000);
-            } else if (response.status === 404 || response.status === 410) {
-                setCooldown(`model:${provider.name}:${provider.model}`, 10 * 60_000);
-            } else if (response.status >= 500) {
-                setCooldown(`model:${provider.name}:${provider.model}`, 60_000);
-            }
+            noteRouterProviderFailure(provider, response.status);
             const err = new Error(`router_http_${response.status}`);
             err.status = response.status;
             throw err;
@@ -1165,16 +1170,46 @@ export async function routeWithLlm(message, options = {}) {
         };
     }
 
-    const providers = typeof options.adapter === 'function' && options.providers
-        ? options.providers
-        : resolveRouterProviders(options);
+    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 2400);
+    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 2400));
+    let providerState = typeof options.adapter === 'function' && options.providers
+        ? null
+        : resolveRouterProviderState(options);
+    let providers = providerState ? providerState.available : options.providers;
+    let cooldownProbe = false;
+
+    // Credentials exist but every lane is cooling down is NOT
+    // no_router_credentials. Wait briefly when the earliest lane is
+    // about to free up inside the router budget; otherwise probe that
+    // earliest lane once semantically. A local cooldown is advisory
+    // (quota is often per-model), and one probe beats silently
+    // degrading a places/weather turn to a factual snippet dump.
+    if (providerState && !providers.length && providerState.cooling.length) {
+        const waitMs = providerState.earliestCooldownUntil - Date.now();
+        if (waitMs > 0 && waitMs <= 1500 && timeoutMs - waitMs >= 500 && !options.signal?.aborted) {
+            await new Promise(resolve => {
+                const timer = setTimeout(resolve, waitMs + 5);
+                options.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+            });
+            providerState = resolveRouterProviderState(options);
+            providers = providerState.available;
+        }
+        if (!providers.length && providerState.cooling.length) {
+            providers = [providerState.cooling[0]];
+            cooldownProbe = true;
+        }
+    }
 
     if (!providers.length && typeof options.adapter !== 'function') {
         return {
             ...baseFallback,
-            fallbackReason: 'no_router_credentials',
+            fallbackReason: providerState?.configured.length ? 'router_cooldown' : 'no_router_credentials',
+            retryable: Boolean(providerState?.configured.length),
+            retryAfterMs: providerState?.earliestCooldownUntil
+                ? Math.max(0, providerState.earliestCooldownUntil - Date.now()) : undefined,
             latencyMs: Date.now() - startedAt,
-            apiCalls: 0
+            apiCalls: 0,
+            attempts: []
         };
     }
 
@@ -1204,8 +1239,6 @@ export async function routeWithLlm(message, options = {}) {
     // one compact semantic retry, so a slow full-prompt router still
     // gets a second, cheaper semantic decision inside the same cap
     // instead of a keyword-invented fallback.
-    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 2400);
-    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 2400));
     const routerDeadlineAt = startedAt + timeoutMs;
     const retryReserveMs = timeoutMs >= 700 ? Math.floor(timeoutMs * 0.4) : 0;
     const primaryDeadlineAt = routerDeadlineAt - retryReserveMs;
@@ -1259,7 +1292,7 @@ export async function routeWithLlm(message, options = {}) {
     }
 
     const retryRemainingMs = routerDeadlineAt - Date.now();
-    if (retryReserveMs > 0 && retryRemainingMs >= 200 && !options.signal?.aborted && attempts.length) {
+    if (retryReserveMs > 0 && retryRemainingMs >= 200 && !options.signal?.aborted && attempts.length && !(cooldownProbe && attempts.some(a => a.outcome === 'rate_limited'))) {
         const rateLimited = new Set(attempts.filter(a => a.outcome === 'rate_limited').map(a => a.provider));
         const attempted = new Set(attempts.map(a => `${a.provider}:${a.model}`));
         const provider = effectiveProviders.find(candidate => !attempted.has(`${candidate.name}:${candidate.model}`) && !rateLimited.has(candidate.name))
@@ -1310,9 +1343,16 @@ export async function routeWithLlm(message, options = {}) {
         }
     }
 
+    const rateLimitedOut = attempts.length > 0
+        && attempts.every(a => /rate_limited/.test(a.outcome));
     return {
         ...baseFallback,
-        fallbackReason: attempts.at(-1)?.outcome || 'router_unavailable',
+        fallbackReason: cooldownProbe ? 'router_cooldown'
+            : rateLimitedOut ? 'router_rate_limited'
+            : attempts.at(-1)?.outcome || 'router_unavailable',
+        retryable: cooldownProbe || rateLimitedOut,
+        retryAfterMs: cooldownProbe && providerState?.earliestCooldownUntil
+            ? Math.max(0, providerState.earliestCooldownUntil - Date.now()) : undefined,
         latencyMs: Date.now() - startedAt,
         apiCalls,
         attempts

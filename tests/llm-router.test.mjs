@@ -10,6 +10,8 @@ import {
     compareRouterVsLegacy,
     isAuthorizedTool,
     minimalDeterministicFallbackRoute,
+    noteRouterProviderFailure,
+    resolveRouterProviderState,
     routeWithLlm,
     sanitizeRequiredTools,
     shouldBypassRouter,
@@ -802,4 +804,72 @@ test('venue enumeration: router places tool selection wins over contradictory pl
     assert.equal(checked.decision.placeRequest.scope, 'in_area');
     assert.equal(checked.decision.placeRequest.exhaustive, true);
     assert.ok(checked.decision.requiredTools.includes('nearby_places'));
+});
+
+
+test('router cooldown: configured-but-cooling is not no_router_credentials; probe/retryable', async () => {
+    const names = ['GROQ_API_KEYS','GROQ_API_KEY','GROQ_KEY','GROQ_API_KEY_SECONDARY','GROQ_API_KEY_FALLBACK','GEMINI_API_KEY','GOOGLE_API_KEY'];
+    const saved = Object.fromEntries(names.map(n => [n, process.env[n]]));
+    const decision = {
+        intent: 'venue enumeration', intents: ['venue enumeration'], strategy: 'live_web',
+        answerScope: 'overview', entities: [{ name: 'Exampletown', type: 'place', roleOrContext: '' }],
+        requiredTools: ['nearby_places', 'web_search'], retrievalRequired: true, freshness: 'current',
+        verticalHint: 'places', slots: { location: 'Exampletown' },
+        standaloneQuery: 'theaters in Exampletown', searchQueries: ['theaters in Exampletown'],
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.95, category: 'cinema', constraints: [], area: 'Exampletown', scope: 'in_area', exhaustive: true }
+    };
+    try {
+        for (const n of names) delete process.env[n];
+        process.env.GROQ_API_KEY = 'groq-cool-key';
+        process.env.GEMINI_API_KEY = 'gemini-cool-key';
+        clearLlmRouterState();
+        for (const lane of resolveRouterProviderState({}).configured) noteRouterProviderFailure(lane, 429);
+        const state = resolveRouterProviderState({});
+        assert.equal(state.available.length, 0);
+        assert.ok(state.configured.length >= 4 && state.cooling.length === state.configured.length);
+
+        // Single semantic probe on earliest lane succeeds -> real route.
+        let probes = 0;
+        const probed = await routeWithLlm('theaters in Exampletown', {
+            bypassCache: true, webMode: 'force', isWebForced: true,
+            adapter: async () => { probes++; return decision; }
+        });
+        assert.equal(probed.source, 'llm_router');
+        assert.equal(probed.placeRequest.scope, 'in_area');
+        assert.equal(probes, 1);
+
+        // Probe still rate-limited -> honest retryable, named cooldown.
+        const down = await routeWithLlm('theaters in Exampletown', {
+            bypassCache: true, webMode: 'force', isWebForced: true,
+            adapter: async () => { const e = new Error('rate limited'); e.status = 429; throw e; }
+        });
+        assert.equal(down.source, 'minimal_fallback');
+        assert.equal(down.fallbackReason, 'router_cooldown');
+        assert.equal(down.retryable, true);
+        assert.equal(down.apiCalls, 1, 'one probe, no compact second probe after 429');
+
+        // Near-expiry cooldown: wait inside budget, then route normally.
+        clearLlmRouterState();
+        process.env.GROQ_API_KEY = 'groq-cool-key';
+        process.env.GEMINI_API_KEY = 'gemini-cool-key';
+        for (const lane of resolveRouterProviderState({}).configured) noteRouterProviderFailure(lane, 429, 40);
+        const waited = await routeWithLlm('theaters in Exampletown', {
+            bypassCache: true, webMode: 'force', isWebForced: true, timeoutMs: 2000,
+            adapter: async () => decision
+        });
+        assert.equal(waited.source, 'llm_router');
+        assert.ok(waited.latencyMs >= 35, `waited for cooldown expiry (${waited.latencyMs}ms)`);
+
+        // No credentials at all stays honestly named, not retryable.
+        clearLlmRouterState();
+        delete process.env.GROQ_API_KEY; delete process.env.GEMINI_API_KEY;
+        const none = await routeWithLlm('theaters in Exampletown', { bypassCache: true, webMode: 'force' });
+        assert.equal(none.fallbackReason, 'no_router_credentials');
+        assert.equal(none.retryable, false);
+    } finally {
+        clearLlmRouterState();
+        for (const n of names) {
+            if (saved[n] === undefined) delete process.env[n]; else process.env[n] = saved[n];
+        }
+    }
 });

@@ -1273,6 +1273,31 @@ async function handler(req, res) {
                 })
                 : null;
             timing.routeMs = Date.now() - routeStartedAt;
+            // Router providers all cooling down / rate-limited on a
+            // forced-live turn: honest structured retryable state
+            // (client auto-retries once) instead of silently running
+            // the generic factual path with no semantic route.
+            if (llmRoute?.source === 'minimal_fallback' && llmRoute.retryable === true
+                && (hadForcedWebMode || preferences.webMode === 'force')
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
+                const payload = {
+                    success: true, requestId, intent: 'service_error',
+                    response: 'Live search is temporarily unavailable. Please try again in a moment.',
+                    sources: [], answerStatus: 'unavailable', completionStatus: 'unavailable',
+                    retryable: true, failureCode: 'router_unavailable',
+                    routing: { routerSource: llmRoute.source, routerFallbackReason: llmRoute.fallbackReason || '',
+                        routerAttempts: (llmRoute.attempts || []).map(a => `${a.provider}:${a.outcome}`) }
+                };
+                if (req.body?.stream === true) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-transform');
+                    writeSse(res, 'meta', { requestId });
+                    writeSse(res, 'delta', { text: payload.response });
+                    writeSse(res, 'done', payload);
+                    return res.end();
+                }
+                return res.status(200).json(payload);
+            }
             if (llmRoute && hasAttachmentContent && !attachmentSearchPolicy?.includeAttachmentText) {
                 llmRoute = { ...llmRoute, searchQueries: [], queryInterpretation: '', standaloneQuery: '' };
             }
