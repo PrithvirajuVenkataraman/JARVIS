@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import {
     REGISTERED_TOOLS,
     buildRouteCacheKey,
-    buildRouterSystemPrompt,
+    buildRouterSystemPrompt, buildCompactRouterSystemPrompt,
     clearLlmRouterState,
     compareRouterVsLegacy,
     isAuthorizedTool,
@@ -785,6 +785,8 @@ test('shorthand names are disambiguated semantically, never as company or job ti
 
 test('venue enumeration: router places tool selection wins over contradictory placeRequest', () => {
     assert.match(buildRouterSystemPrompt(), /bare venue-category enumeration anchored to a locality/);
+    assert.match(buildRouterSystemPrompt(), /PRIORITY venue enumeration/);
+    assert.match(buildCompactRouterSystemPrompt(), /Venue enumeration:/);
     const checked = validateRoutingDecision({
         intent: 'venue enumeration', intents: ['venue enumeration'], strategy: 'live_web',
         answerScope: 'overview', entities: [{ name: 'Exampletown', type: 'place', roleOrContext: '' }],
